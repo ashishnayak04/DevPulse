@@ -273,7 +273,7 @@ async def _execute_tool(name: str, arguments: dict, add_identity: Any) -> tuple[
         result = await node_client.call_tool(name, arguments)
     except node_client.ToolError as exc:
         status = "error"
-        result = {"error": exc.message, "code": exc.code}
+        result = {"error": str(exc), "code": exc.code}
     except Exception as exc:  # noqa: BLE001
         status = "error"
         result = {"error": str(exc)}
