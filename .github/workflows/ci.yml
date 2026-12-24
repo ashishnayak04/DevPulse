@@ -94,6 +94,9 @@ jobs:
         run: |
           set -o pipefail
           node scripts/load-test.js 2>&1 | tee load.log
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: AI service venv (for smoke test)
         run: |
           python -m venv ai-service/.venv
