@@ -107,11 +107,19 @@ jobs:
         run: |
           set -o pipefail
           timeout 300 node scripts/smoke-test.js 2>&1 | tee smoke.log
+      - name: Production-mode synthetic incident lifecycle
+        id: lifecycle
+        working-directory: backend
+        env:
+          REDIS_URL: redis://localhost:6379/14
+        run: |
+          set -o pipefail
+          timeout 120 node scripts/lifecycle-smoke.js 2>&1 | tee lifecycle.log
       - name: Publish failure annotations
-        if: always() && (steps.tests.conclusion == 'failure' || steps.load.conclusion == 'failure' || steps.smoke.conclusion == 'failure')
+        if: always() && (steps.tests.conclusion == 'failure' || steps.load.conclusion == 'failure' || steps.smoke.conclusion == 'failure' || steps.lifecycle.conclusion == 'failure')
         working-directory: backend
         run: |
-          node -e "const fs=require('fs'); const logs=['test.log','load.log','smoke.log']; const esc=t=>t.replace(/%/g,'%25').replace(/\r/g,'').replace(/\n/g,'%0A'); const rx=/ FAIL |[×✕]|Error:|AssertionError|expected|RESULT:|PASS  [A-Z]/; for (const f of logs){ let s; try{ s=fs.readFileSync(f,'utf8'); }catch{ continue; } const hits=(s.split('\n').filter(l=>rx.test(l))||[]).slice(0,60); const body=hits.length?hits.join('\n'):s.slice(-1500); process.stdout.write('::error::['+f+'] '+esc(body).slice(0,24000)+'\n'); }"
+          node -e "const fs=require('fs'); const logs=['test.log','load.log','smoke.log','lifecycle.log']; const esc=t=>t.replace(/%/g,'%25').replace(/\r/g,'').replace(/\n/g,'%0A'); const rx=/ FAIL |[×✕]|Error:|AssertionError|expected|RESULT:|PASS  [A-Z]/; for (const f of logs){ let s; try{ s=fs.readFileSync(f,'utf8'); }catch{ continue; } const hits=(s.split('\n').filter(l=>rx.test(l))||[]).slice(0,60); const body=hits.length?hits.join('\n'):s.slice(-1500); process.stdout.write('::error::['+f+'] '+esc(body).slice(0,24000)+'\n'); }"
 
   frontend-build:
     name: Frontend build
