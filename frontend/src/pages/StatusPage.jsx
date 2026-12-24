@@ -1,3 +1,4 @@
+import { countMonitorStatuses, monitorStatus } from '../utils/monitor-status';
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { Menu, Activity as PulseIcon, Wrench, AlertTriangle, MailCheck } from 'lucide-react';
@@ -179,7 +180,7 @@ export const StatusPage = () => {
   const upcomingMaintenance = maintenance.filter((win) => win.status === 'upcoming');
   const incidents = data.incidents || [];
 
-  const downCount = endpoints.filter((ep) => ep.status === 'DOWN').length;
+  const { up: upCount, down: downCount, pending } = countMonitorStatuses(endpoints);
   let bannerClass = 'sp-banner--up';
   let bannerText = 'All systems operational';
 
@@ -191,7 +192,10 @@ export const StatusPage = () => {
     bannerText = 'Major system outage';
   }
 
-  const upCount = endpoints.length - downCount;
+  if (!downCount && (pending || !endpoints.length)) {
+    bannerClass = 'sp-banner--partial';
+    bannerText = endpoints.length ? 'Awaiting monitoring data' : 'No services monitored';
+  }
   const heading = config.title || `${username}'s status page`;
   const subtitle = config.description || 'Live status of every monitored service';
 
@@ -234,12 +238,12 @@ export const StatusPage = () => {
               <p className="sp-banner__subtitle">
                 {downCount > 0
                   ? `${downCount} of ${endpoints.length} services are down`
-                  : `${endpoints.length} ${endpoints.length === 1 ? 'service' : 'services'} running smoothly`}
+                  : pending ? `${pending} awaiting first check` : `${upCount} services operational`}
               </p>
             </div>
             <span
               className={`status-dot status-dot--lg ${
-                downCount > 0 ? 'status-dot--down' : 'status-dot--up'
+                downCount > 0 ? 'status-dot--down' : pending || !endpoints.length ? 'status-dot--neutral' : 'status-dot--up'
               } status-dot--pulse`}
               style={{ marginLeft: 'auto' }}
               aria-hidden="true"
@@ -290,14 +294,14 @@ export const StatusPage = () => {
               />
             ) : (
               endpoints.map((ep) => {
-                const isUp = ep.status === 'UP';
+                const currentStatus = monitorStatus(ep);
+                const waiting = currentStatus === 'PENDING';
+                const isUp = currentStatus === 'UP';
                 return (
                   <div key={ep.id} className="sp-row">
                     <div style={{ minWidth: 0 }}>
                       <div className="sp-row__name">{ep.name}</div>
                       <div className="sp-row__meta">
-                        <span>{ep.url}</span>
-                        <span>·</span>
                         <span>{ep.lastChecked ? <RelativeTime time={ep.lastChecked} /> : 'never checked'}</span>
                         {showLatency && ep.lastResponseTime != null && (
                           <>
@@ -309,11 +313,11 @@ export const StatusPage = () => {
                         )}
                       </div>
                     </div>
-                    <span className={`sp-row__status ${isUp ? 'sp-row__status--up' : 'sp-row__status--down'}`}>
+                    <span className={`sp-row__status ${waiting ? '' : isUp ? 'sp-row__status--up' : 'sp-row__status--down'}`}>
                       <span
-                        className={`status-dot ${isUp ? 'status-dot--up' : 'status-dot--down'} status-dot--pulse`}
+                        className={`status-dot ${waiting ? 'status-dot--neutral' : isUp ? 'status-dot--up' : 'status-dot--down'} status-dot--pulse`}
                       />
-                      {isUp ? 'Operational' : 'Down'}
+                      {waiting ? 'Pending' : isUp ? 'Operational' : 'Down'}
                     </span>
                   </div>
                 );

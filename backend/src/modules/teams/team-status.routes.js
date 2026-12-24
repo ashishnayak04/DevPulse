@@ -18,7 +18,7 @@ async function getTeamStatus(req, res, next) {
       where: { teamId: team.id, endpoint: { isActive: true } },
       orderBy: { endpoint: { name: 'asc' } },
       include: {
-        endpoint: { select: { id: true, name: true, url: true, status: true } },
+        endpoint: { select: { id: true, name: true, status: true, pingLogs: { orderBy: { checkedAt: 'desc' }, take: 1, select: { checkedAt: true } } } },
       },
     });
 
@@ -36,7 +36,7 @@ async function getTeamStatus(req, res, next) {
               COALESCE(AVG("responseTimeMs"), 0)::float AS "avgResponse",
               MAX("checkedAt") AS "lastChecked"
             FROM "PingLog"
-            WHERE "endpointId" = ANY(${endpointIds}::uuid[])
+            WHERE "endpointId" = ANY(${endpointIds}::text[])
               AND "checkedAt" > ${since}
             GROUP BY "endpointId"
           `
@@ -53,12 +53,11 @@ async function getTeamStatus(req, res, next) {
       return {
         id: ep.id,
         name: ep.name,
-        url: ep.url,
         status: ep.status,
-        isUp: ep.status === 'UP',
+        isUp: Boolean(ep.pingLogs[0]) && ep.status === 'UP',
         uptime24h: totalChecks > 0 ? Math.round((totalSuccess / totalChecks) * 10000) / 100 : null,
         avgResponse24h: agg ? Math.round((agg.avgResponse || 0) * 100) / 100 : null,
-        lastCheckedAt: agg?.lastChecked || null,
+        lastCheckedAt: ep.pingLogs[0]?.checkedAt || null,
       };
     });
 
@@ -68,7 +67,8 @@ async function getTeamStatus(req, res, next) {
         team: { name: team.name, slug: team.slug },
         overall: {
           up: endpoints.filter((ep) => ep.isUp).length,
-          down: endpoints.filter((ep) => !ep.isUp).length,
+          down: endpoints.filter((ep) => ep.lastCheckedAt && !ep.isUp).length,
+          pending: endpoints.filter((ep) => !ep.lastCheckedAt).length,
           total: endpoints.length,
         },
         endpoints,

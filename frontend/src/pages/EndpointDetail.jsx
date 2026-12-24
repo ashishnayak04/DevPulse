@@ -15,6 +15,7 @@ import { Segmented } from '../components/ui/Segmented';
 import { Skeleton } from '../components/ui/Skeleton';
 import { RelativeTime } from '../components/RelativeTime';
 import { useToast } from '../components/Toast';
+import { monitorStatus } from '../utils/monitor-status';
 import { formatInterval, formatTime, formatDate } from '../utils/time';
 
 const WINDOW_OPTIONS = [
@@ -169,7 +170,7 @@ export const EndpointDetail = () => {
     const handlePingResult = (result) => {
       if (result.endpointId !== id) return;
 
-      setEndpoint((prev) => (prev ? { ...prev, status: result.status } : prev));
+      setEndpoint((prev) => (prev ? { ...prev, status: result.status, lastChecked: result.checkedAt } : prev));
 
       const newLog = {
         checkedAt: result.checkedAt,
@@ -246,7 +247,9 @@ export const EndpointDetail = () => {
   }
   if (!endpoint) return null;
 
-  const isUp = endpoint.status === 'UP';
+  const currentStatus = monitorStatus(endpoint);
+  const pending = currentStatus === 'PENDING';
+  const isUp = currentStatus === 'UP';
   const windowLabel = WINDOW_LABELS[statsWindow] || WINDOW_LABELS['24h'];
   const headerCount =
     endpoint.headers && typeof endpoint.headers === 'object' && !Array.isArray(endpoint.headers)
@@ -287,16 +290,16 @@ export const EndpointDetail = () => {
     ? [
         {
           label: `Uptime \u00b7 ${windowLabel}`,
-          value: `${stats.uptimePercentage}%`,
-          tone: stats.uptimePercentage >= 98 ? 'success' : stats.uptimePercentage < 95 ? 'danger' : 'warning',
+          value: stats.totalChecks ? `${stats.uptimePercentage}%` : '—',
+          tone: !stats.totalChecks ? undefined : stats.uptimePercentage >= 98 ? 'success' : stats.uptimePercentage < 95 ? 'danger' : 'warning',
         },
         {
           label: 'Avg latency',
-          value: `${Math.round(stats.avgResponseTime)}ms`,
+          value: stats.totalChecks ? `${Math.round(stats.avgResponseTime)}ms` : '—',
         },
         {
           label: 'P95 latency',
-          value: `${Math.round(stats.p95Latency)}ms`,
+          value: stats.totalChecks ? `${Math.round(stats.p95Latency)}ms` : '—',
         },
         {
           label: `Checks \u00b7 ${windowLabel}`,
@@ -327,7 +330,7 @@ export const EndpointDetail = () => {
             onMenu={() => setSidebarOpen(true)}
             left={
               <span
-                className={`status-dot status-dot--lg ${isUp ? 'status-dot--up' : 'status-dot--down'} status-dot--pulse`}
+                className={`status-dot status-dot--lg ${pending ? 'status-dot--neutral' : isUp ? 'status-dot--up' : 'status-dot--down'} status-dot--pulse`}
                 aria-hidden="true"
               />
             }
@@ -386,8 +389,8 @@ export const EndpointDetail = () => {
             <div className="status-strip__status">
               <div>
                 <div className="status-strip__title">
-                  <Badge tone={isUp ? 'up' : 'down'} dot pulse>
-                    {isUp ? 'Operational' : 'Down'}
+                  <Badge tone={pending ? 'neutral' : isUp ? 'up' : 'down'} dot pulse>
+                    {pending ? 'Awaiting first check' : isUp ? 'Operational' : 'Down'}
                   </Badge>
                 </div>
                 <div className="status-strip__sub" style={{ marginTop: 6 }}>

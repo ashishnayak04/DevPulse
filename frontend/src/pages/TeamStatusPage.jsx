@@ -111,6 +111,7 @@ export const TeamStatusPage = () => {
             <span className={`team-endpoint-dot ${overall.down > 0 ? 'team-endpoint-dot--down' : 'team-endpoint-dot--up'}`} aria-hidden="true" />
             {overall.down} DOWN
           </span>
+          {overall.pending > 0 && <span className="team-status-chip">{overall.pending} pending</span>}
           <span className="team-status-chip">{overall.total} total</span>
         </div>
 
@@ -120,10 +121,9 @@ export const TeamStatusPage = () => {
           ) : (
             endpoints.map((ep) => (
               <div key={ep.id} className="team-status__row">
-                <span className={`team-endpoint-dot ${ep.isUp ? 'team-endpoint-dot--up' : 'team-endpoint-dot--down'}`} aria-hidden="true" />
+                <span className={`team-endpoint-dot ${!ep.lastCheckedAt ? '' : ep.isUp ? 'team-endpoint-dot--up' : 'team-endpoint-dot--down'}`} aria-hidden="true" />
                 <div className="team-status__row-body">
                   <div className="team-status__row-name">{ep.name}</div>
-                  <div className="team-status__row-url">{ep.url}</div>
                 </div>
                 {(ep.uptime24h != null || ep.avgResponse24h != null) && (
                   <div className="team-status__row-metrics">
@@ -135,8 +135,8 @@ export const TeamStatusPage = () => {
                     )}
                   </div>
                 )}
-                <span className={`team-status__state ${ep.isUp ? 'team-status__state--up' : 'team-status__state--down'}`}>
-                  {ep.isUp ? 'Operational' : 'Down'}
+                <span className={`team-status__state ${!ep.lastCheckedAt ? '' : ep.isUp ? 'team-status__state--up' : 'team-status__state--down'}`}>
+                  {!ep.lastCheckedAt ? 'Pending' : ep.isUp ? 'Operational' : 'Down'}
                 </span>
               </div>
             ))
