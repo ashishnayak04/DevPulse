@@ -178,7 +178,7 @@ async function handleInvestigationJob(job) {
       return;
     }
     if (err instanceof ZodError) {
-      const message = `AI service returned a malformed investigation: ${err.errors
+      const message = `AI service returned a malformed investigation: ${err.issues
         .slice(0, 3)
         .map((e) => e.message)
         .join('; ')}`;

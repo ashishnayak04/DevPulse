@@ -1,7 +1,11 @@
+# Trial blueprint only: free web services sleep and block SMTP; free Key Value is ephemeral.
+# Do not use this configuration for production alerting or email verification.
 services:
   - type: web
     name: devpulse
-    env: node
+    runtime: node
+    region: ohio
+    healthCheckPath: /api/ready
     plan: free
     buildCommand: npm run build
     startCommand: npm run db:migrate:deploy && npm start
@@ -12,7 +16,7 @@ services:
           property: connectionString
       - key: REDIS_URL
         fromService:
-          type: redis
+          type: keyvalue
           name: devpulse-redis
           property: connectionString
       - key: JWT_SECRET
@@ -35,6 +39,8 @@ services:
         value: production
       - key: FRONTEND_URL
         value: https://devpulse.onrender.com
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       - key: PORT
         value: "4000"
       # DevPulse 2.0 — AI service (same shared token on both services)
@@ -68,6 +74,7 @@ services:
   - type: web
     name: devpulse-ai
     runtime: docker
+    region: ohio
     plan: free
     dockerfilePath: ai-service/Dockerfile
     healthCheckPath: /healthz
@@ -91,12 +98,14 @@ services:
       - key: NODE_API_URL
         value: https://devpulse.onrender.com
 
+  - type: keyvalue
+    name: devpulse-redis
+    plan: free
+    region: ohio
+    ipAllowList: []
+
 databases:
   - name: devpulse-db
     plan: free
     region: ohio
-
-redis:
-  - name: devpulse-redis
-    plan: free
-    region: ohio
+    ipAllowList: []

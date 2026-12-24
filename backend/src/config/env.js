@@ -8,6 +8,7 @@ const toInt = (value, fallback) => {
 const config = {
   env: process.env.NODE_ENV || 'development',
   port: toInt(process.env.PORT, 4000),
+  trustProxyHops: Math.max(0, toInt(process.env.TRUST_PROXY_HOPS, 0)),
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
 
   databaseUrl:
@@ -61,9 +62,17 @@ const config = {
   clientBuildPath: require('path').join(__dirname, '..', '..', '..', 'frontend', 'dist'),
 };
 
-if (config.env === 'production' && (!config.jwt.secret || !config.jwt.refreshSecret)) {
-  console.error('[Config] FATAL: JWT_SECRET and JWT_REFRESH_SECRET are required in production.');
-  process.exit(1);
+if (config.env === 'production') {
+  const { secret, refreshSecret } = config.jwt;
+  const validSecret = (value) => typeof value === 'string' && value.trim().length >= 32 && !value.startsWith('replace-');
+  if (!validSecret(secret) || !validSecret(refreshSecret) || secret === refreshSecret) {
+    console.error('[Config] FATAL: Set distinct JWT_SECRET and JWT_REFRESH_SECRET values of at least 32 characters.');
+    process.exit(1);
+  }
+  if (!process.env.DATABASE_URL || !process.env.REDIS_URL || !process.env.FRONTEND_URL) {
+    console.error('[Config] FATAL: Set DATABASE_URL, REDIS_URL, and FRONTEND_URL before starting production.');
+    process.exit(1);
+  }
 }
 
 module.exports = config;

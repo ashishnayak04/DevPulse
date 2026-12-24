@@ -1,3 +1,4 @@
+const { isVerificationResendCoolingDown } = require('./verification-cooldown');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
@@ -246,10 +247,7 @@ async function resendVerification(userId) {
     throw new HttpError('Email is already verified', { statusCode: 400, code: 'ALREADY_VERIFIED' });
   }
 
-  if (
-    user.emailVerifyExpires &&
-    user.emailVerifyExpires > new Date(Date.now() - (constants.tokens.emailVerifyTtlHours * 60 - constants.tokens.resendVerificationCooldownSeconds) * 60 * 1000)
-  ) {
+  if (isVerificationResendCoolingDown(user.emailVerifyExpires, Date.now())) {
     throw new HttpError(
       `Please wait ${constants.tokens.resendVerificationCooldownSeconds}s before requesting another email`,
       { statusCode: 429, code: 'RESEND_COOLDOWN' }

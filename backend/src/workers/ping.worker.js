@@ -1,6 +1,7 @@
 const { Worker } = require('bullmq');
 const axios = require('axios');
-const tls = require('tls');
+const tls = require('node:tls');
+const { isIP } = require('node:net');
 const prisma = require('../lib/prisma');
 const redis = require('../lib/redis');
 const logger = require('../lib/logger');
@@ -12,6 +13,7 @@ const { enqueueInvestigation } = require('../queues/investigation.queue');
 const { enqueueGitSync } = require('../queues/git.queue');
 const { invalidateStatusCache } = require('../modules/status/status.service');
 const { isMonitoringEnabled } = require('../lib/platform-settings');
+const { resolvePublicHttpTarget } = require('../lib/public-http-target');
 
 const SCOPE = 'PingWorker';
 const SSL_ALERT_DEDUPE_HOURS = 20;
@@ -41,8 +43,11 @@ async function performPing(endpoint) {
     const keyword = endpoint.keywordMatch ? String(endpoint.keywordMatch).toLowerCase() : null;
     const method = endpoint.method || 'GET';
 
+    const target = await resolvePublicHttpTarget(endpoint.url);
     const response = await axios.request({
-      url: endpoint.url,
+      ...target.requestOptions,
+      url: target.url.href,
+      maxContentLength: 1024 * 1024,
       method,
       timeout: constants.monitoring.pingTimeoutMs,
       validateStatus: () => true,
@@ -72,7 +77,7 @@ async function performPing(endpoint) {
       isUp,
     };
   } catch (err) {
-    logger.debug(SCOPE, `Ping failed for ${endpoint.url}: ${err.message}`);
+    logger.debug(SCOPE, `Ping failed for endpoint ${endpoint.id}: ${err.code || 'CHECK_FAILED'}`);
     return {
       statusCode: null,
       responseTimeMs: Date.now() - startTime,
@@ -85,13 +90,15 @@ async function checkSslExpiry(endpoint) {
   if (!endpoint.sslCheck) return;
 
   try {
-    const parsed = new URL(endpoint.url);
-    const host = parsed.hostname;
+    const target = await resolvePublicHttpTarget(endpoint.url);
+    const parsed = target.url;
+    if (parsed.protocol !== 'https:') return;
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
     const port = parsed.port ? Number(parsed.port) : 443;
 
     const cert = await new Promise((resolve, reject) => {
       const socket = tls.connect(
-        { host, port, servername: host, rejectUnauthorized: false, timeout: 8000 },
+        { host: target.address, port, servername: isIP(hostname) ? undefined : hostname, rejectUnauthorized: false, timeout: 8000 },
         () => {
           try {
             const peerCert = socket.getPeerCertificate();
@@ -107,11 +114,8 @@ async function checkSslExpiry(endpoint) {
           }
         }
       );
-      socket.on('error', (e) => reject(e));
-      socket.on('timeout', () => {
-        socket.destroy();
-        reject(new Error('TLS handshake timed out'));
-      });
+      socket.once('error', reject);
+      socket.once('timeout', () => socket.destroy(new Error('TLS connection timed out')));
     });
 
     const validTo = new Date(cert.valid_to || cert.validTo);
@@ -138,7 +142,7 @@ async function checkSslExpiry(endpoint) {
       }
     }
   } catch (err) {
-    logger.debug(SCOPE, `SSL check failed for ${endpoint.url}: ${err.message}`);
+    logger.debug(SCOPE, `SSL check failed for endpoint ${endpoint.id}: ${err.code || 'CHECK_FAILED'}`);
   }
 }
 

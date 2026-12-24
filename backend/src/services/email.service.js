@@ -6,6 +6,9 @@ let transporter = null;
 let transporterPromise = null;
 
 async function createTransport() {
+  if (config.env === 'production' && !config.smtp.host) {
+    throw new Error('Production email requires an SMTP provider');
+  }
   if (config.smtp.host) {
     const transport = nodemailer.createTransport({
       host: config.smtp.host,

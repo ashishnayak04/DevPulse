@@ -7,13 +7,13 @@ const evidenceSchema = z.object({
   detail: z.string().max(4096).nullable().optional(),
   classification: z.enum(['FACT', 'INFERENCE', 'HYPOTHESIS']).default('FACT'),
   sourceUrl: z.string().url().max(1024).nullable().optional(),
-  payload: z.record(z.unknown()).nullable().optional(),
+  payload: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 const toolCallSchema = z.object({
   toolName: z.string().min(1).max(64),
-  arguments: z.record(z.unknown()).default({}),
-  result: z.record(z.unknown()).nullable().optional(),
+  arguments: z.record(z.string(), z.unknown()).default({}),
+  result: z.record(z.string(), z.unknown()).nullable().optional(),
   status: z.enum(['success', 'error']).default('success'),
   durationMs: z.number().int().nonnegative().nullable().optional(),
 });

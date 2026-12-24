@@ -3,6 +3,7 @@ const prisma = require('../lib/prisma');
 const logger = require('../lib/logger');
 const constants = require('../constants');
 const { generateHmacSignature } = require('../utils/hmac');
+const { resolvePublicHttpTarget } = require('../lib/public-http-target');
 
 function formatMessageBody(type, payload) {
   const isDown = payload.event === 'endpoint.down';
@@ -36,8 +37,11 @@ async function deliverWebhook({ webhookConfig, payload }) {
     attempt++;
 
     try {
-      const response = await axios.post(webhookConfig.url, body, {
+      const target = await resolvePublicHttpTarget(webhookConfig.url);
+      const response = await axios.post(target.url.href, body, {
+        ...target.requestOptions,
         headers,
+        maxContentLength: 64 * 1024,
         timeout: constants.workers.webhookTimeoutMs,
       });
 
@@ -45,7 +49,7 @@ async function deliverWebhook({ webhookConfig, payload }) {
       success = responseStatus >= 200 && responseStatus < 300;
     } catch (err) {
       responseStatus = err.response?.status || null;
-      logger.error('Webhook', `Attempt ${attempt} failed for ${webhookConfig.url}: ${err.message}`);
+      logger.error('Webhook', `Attempt ${attempt} failed for webhook ${webhookConfig.id}: ${err.code || 'DELIVERY_FAILED'}`);
     }
 
     await prisma.webhookDelivery.create({
@@ -60,15 +64,15 @@ async function deliverWebhook({ webhookConfig, payload }) {
 
     if (!success && attempt < constants.workers.webhookMaxAttempts) {
       const delay = constants.workers.webhookBaseRetryDelayMs * Math.pow(2, attempt - 1);
-      logger.warn('Webhook', `Retrying ${webhookConfig.url} in ${delay / 1000}s...`);
+      logger.warn('Webhook', `Retrying webhook ${webhookConfig.id} in ${delay / 1000}s...`);
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
 
   if (success) {
-    logger.info('Webhook', `Delivered to ${webhookConfig.url}`);
+    logger.info('Webhook', `Delivered to webhook ${webhookConfig.id}`);
   } else {
-    logger.error('Webhook', `Failed after ${constants.workers.webhookMaxAttempts} attempts: ${webhookConfig.url}`);
+    logger.error('Webhook', `Failed after ${constants.workers.webhookMaxAttempts} attempts: webhook ${webhookConfig.id}`);
   }
 
   return success;
