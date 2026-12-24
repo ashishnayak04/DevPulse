@@ -117,7 +117,12 @@ async function handleVerificationJob(job) {
 
   try {
     const deployment = await prisma.deployment.findFirst({
-      where: { userId: incident.endpoint.userId, deployedAt: { gte: incident.startedAt } },
+      where: {
+        userId: incident.endpoint.userId,
+        status: 'completed',
+        deployedAt: { gte: incident.startedAt },
+        ...(verification.deploymentId ? { id: verification.deploymentId } : {}),
+      },
       orderBy: { deployedAt: 'desc' },
       select: { id: true, environment: true, commitSha: true, deployedAt: true, status: true },
     });

@@ -157,7 +157,12 @@ async function handleAlertJob(job) {
     prefs = FALLBACK_PREFS;
   }
 
-  const incident = await findAlertIncident(endpointId, type);
+  // The ping worker knows the incident before enqueuing the transition. Preserve that
+  // correlation even when another outage starts before this alert job runs.
+  const hasIncidentId = Object.prototype.hasOwnProperty.call(job.data, 'incidentId');
+  const incident = hasIncidentId
+    ? (job.data.incidentId ? await prisma.incident.findFirst({ where: { id: job.data.incidentId, endpointId }, select: { id: true } }) : null)
+    : await findAlertIncident(endpointId, type);
   const alert = await prisma.alert.create({
     data: { endpointId, type, ...(incident ? { incidentId: incident.id } : {}) },
     select: { incidentId: true },

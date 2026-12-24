@@ -187,7 +187,7 @@ async function resolveOpenIncident(endpointId, userId) {
       orderBy: { startedAt: 'desc' },
     });
 
-    if (!openIncidentRow) return;
+    if (!openIncidentRow) return null;
 
     const resolvedAt = new Date();
     await prisma.incident.update({
@@ -198,12 +198,13 @@ async function resolveOpenIncident(endpointId, userId) {
       },
     });
     logger.info(SCOPE, `Incident ${openIncidentRow.id} resolved for endpoint ${endpointId}`);
+    return openIncidentRow.id;
   } catch (err) {
     logger.error(SCOPE, `Failed to resolve incident for endpoint ${endpointId}: ${err.message}`);
   }
 }
 
-async function enqueueStateTransitionAlert({ endpoint, userId, type, responseTimeMs, failureCount }) {
+async function enqueueStateTransitionAlert({ endpoint, userId, type, responseTimeMs, failureCount, incidentId }) {
   await alertQueue.add('alert', {
     endpointId: endpoint.id,
     userId,
@@ -212,6 +213,7 @@ async function enqueueStateTransitionAlert({ endpoint, userId, type, responseTim
     endpointUrl: endpoint.url,
     responseTimeMs,
     failureCount,
+    incidentId: incidentId || null,
   });
 }
 
@@ -264,9 +266,9 @@ function initPingWorker(io) {
         });
 
         if (previousStatus === 'DOWN') {
-          await enqueueStateTransitionAlert({ endpoint, userId, type: 'UP', responseTimeMs, failureCount: 0 });
+          const incidentId = await resolveOpenIncident(endpointId, userId);
+          await enqueueStateTransitionAlert({ endpoint, userId, type: 'UP', responseTimeMs, failureCount: 0, incidentId });
           logger.info(SCOPE, `${endpoint.name} recovered — alert queued`);
-          await resolveOpenIncident(endpointId, userId);
         }
       } else {
         newFailures = endpoint.consecutiveFailures + 1;
@@ -274,9 +276,9 @@ function initPingWorker(io) {
 
         if (newFailures >= constants.monitoring.consecutiveFailuresThreshold && endpoint.status === 'UP') {
           updateData.status = 'DOWN';
-          await enqueueStateTransitionAlert({ endpoint, userId, type: 'DOWN', responseTimeMs, failureCount: newFailures });
-          logger.info(SCOPE, `${endpoint.name} is DOWN (${newFailures} failures) — alert queued`);
           const incident = await openIncident(endpointId, userId);
+          await enqueueStateTransitionAlert({ endpoint, userId, type: 'DOWN', responseTimeMs, failureCount: newFailures, incidentId: incident?.id });
+          logger.info(SCOPE, `${endpoint.name} is DOWN (${newFailures} failures) — alert queued`);
           if (incident) {
             enqueueInvestigation({ incidentId: incident.id, endpointId, userId }).catch((err) =>
               logger.error(SCOPE, `Failed to enqueue investigation for incident ${incident.id}: ${err.message}`)
