@@ -5,13 +5,13 @@ kill_timeout = 5
 processes = []
 
 [build]
-  builder = "paketobuildpacks/builder-jammy-base"
+  dockerfile = "backend/Dockerfile"
 
 [env]
   NODE_ENV = "production"
   PORT = "4000"
   # DevPulse 2.0 — AI service. Set AI_SERVICE_TOKEN and AI_API_KEY via `fly secrets set`.
-  AI_SERVICE_URL = "http://devpulse-ai.fly.dev"
+  AI_SERVICE_URL = "https://devpulse-ai.fly.dev"
   AI_PROVIDER = "openai-compatible"
   AI_MODEL = "gpt-4o-mini"
   AI_DEEP_MODEL = "gpt-4o"
@@ -39,7 +39,7 @@ processes = []
   [[services.http_checks]]
     interval = "30s"
     timeout = "5s"
-    path = "/api/health"
+    path = "/api/ready"
     method = "GET"
 
   [[services.concurrency]]

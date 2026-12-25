@@ -30,7 +30,7 @@ def _params(required: list[str], properties: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "required": required, "properties": properties}
 
 
-IDENTIFIER = {"type": "string", "description": "Incident UUID. Omit or pass '' to use the current incident."}
+IDENTIFIER = {"type": "string", "description": "Current incident UUID only. Omit or pass '' to use the current incident."}
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -151,7 +151,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_recent_investigations",
-            "description": "List recent completed investigations across all endpoints for pattern context.",
+            "description": "List recent completed investigations belonging to the current incident's owner for pattern context.",
             "parameters": _params([], {"count": {"type": "integer"}}),
         },
     },
@@ -179,9 +179,9 @@ Investigate methodically:
 {EVALUATION_NOTE}"""
 
 
-async def run_investigation(incident_id: str, endpoint_id: str | None = None) -> InvestigationResult:
+async def run_investigation(incident_id: str, endpoint_id: str | None = None, *, context_token: str) -> InvestigationResult:
     if not ai_configured():
-        return await _mock_investigation(incident_id, endpoint_id)
+        return await _mock_investigation(incident_id, endpoint_id, context_token=context_token)
 
     records: list[ToolCallRecord] = []
     budget = TokenBudget(config.AI_BUDGET_TOKENS, reserve=config.AI_EST_OUTPUT_TOKENS)
@@ -232,7 +232,7 @@ async def run_investigation(incident_id: str, endpoint_id: str | None = None) ->
 
             used_calls += 1
             record, piece = await _execute_tool(
-                name, arguments, add_identity=call.get("id") or used_calls,
+                name, arguments, context_token=context_token,
             )
             records.append(record)
             budget.add(estimate_tokens(json.dumps(piece.get("result", {}))))
@@ -265,15 +265,18 @@ def _attach_identity_message(messages: list[dict], incident_id: str) -> None:
     messages.append({"role": "user", "content": f"[context] incidentId={incident_id}"})
 
 
-async def _execute_tool(name: str, arguments: dict, add_identity: Any) -> tuple[ToolCallRecord, dict]:
+async def _execute_tool(name: str, arguments: dict, *, context_token: str) -> tuple[ToolCallRecord, dict]:
     started = time.perf_counter()
     status = "success"
     result = None
     try:
-        result = await node_client.call_tool(name, arguments)
+        if not isinstance(arguments, dict):
+            arguments = {}
+            raise node_client.ToolError("Tool arguments must be an object", "INVALID_ARGUMENTS")
+        result = await node_client.call_tool(name, arguments, context_token=context_token)
     except node_client.ToolError as exc:
         status = "error"
-        result = {"error": exc.message, "code": exc.code}
+        result = {"error": str(exc), "code": exc.code}
     except Exception as exc:  # noqa: BLE001
         status = "error"
         result = {"error": str(exc)}
@@ -304,8 +307,8 @@ def _parse_result(text: str, records: list[ToolCallRecord]) -> InvestigationResu
     except json.JSONDecodeError as exc:
         raise InvestigationBudgetError(f"LLM final answer is not valid JSON: {exc}") from exc
 
-    if payload.get("toolCalls") is None:
-        payload["toolCalls"] = [r.model_dump() for r in records]
+    # The model cannot author its own tool audit.
+    payload["toolCalls"] = [r.model_dump() for r in records]
 
     return InvestigationResult(**payload)
 
@@ -313,18 +316,20 @@ def _parse_result(text: str, records: list[ToolCallRecord]) -> InvestigationResu
 # ─── Mock mode (no LLM credentials) ───────────────────────────────
 
 
-async def _mock_investigation(incident_id: str, endpoint_id: str | None) -> InvestigationResult:
+async def _mock_investigation(incident_id: str, endpoint_id: str | None, *, context_token: str) -> InvestigationResult:
     records: list[ToolCallRecord] = []
     evidence: list[Evidence] = []
 
     async def tool(name: str, arguments: dict) -> dict:
-        record, _ = await _execute_tool(name, arguments, add_identity=name)
+        record, _ = await _execute_tool(name, arguments, context_token=context_token)
         records.append(record)
         if record.result is None or "error" in record.result:
             return None  # type: ignore[return-value]
         return record.result  # type: ignore[return-value]
 
     incident_box = await tool("get_incident", {"incidentId": incident_id})
+    if not incident_box or (incident_box.get("incident") or {}).get("id") != incident_id:
+        raise node_client.ToolError("Unable to resolve scoped investigation incident", "INVALID_CONTEXT")
     timeline = await tool("get_timeline", {"incidentId": incident_id})
     alerts = await tool("get_alerts", {"incidentId": incident_id}) or {"items": []}
     similar = await tool("search_similar_incidents", {"incidentId": incident_id, "limit": 5}) or {"items": []}

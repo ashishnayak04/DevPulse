@@ -16,6 +16,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../hooks/useSocket';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import { lastCheck, monitorStatus, countMonitorStatuses } from '../utils/monitor-status';
 import { formatInterval } from '../utils/time';
 
 const ENDPOINT_HISTORY_LIMIT = 24;
@@ -23,6 +24,7 @@ const STATUS_FILTER_OPTIONS = [
   { value: 'all', label: 'All' },
   { value: 'up', label: 'Up' },
   { value: 'down', label: 'Down' },
+  { value: 'pending', label: 'Pending' },
 ];
 
 function BoardSkeleton({ count = 5 }) {
@@ -64,6 +66,7 @@ export const Dashboard = () => {
   const [endpoints, setEndpoints] = useState([]);
   const [history, setHistory] = useState({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [usage, setUsage] = useState(null);
@@ -82,6 +85,7 @@ export const Dashboard = () => {
         const data = await api.get('/endpoints');
         if (cancelled) return;
         setEndpoints(data);
+        setLoadError(null);
 
         const historyEntries = await Promise.allSettled(
           data.map((ep) =>
@@ -97,7 +101,7 @@ export const Dashboard = () => {
         }
         setHistory(next);
       } catch (err) {
-        console.error('Failed to load endpoints:', err);
+        if (!cancelled) setLoadError(err.message || 'Unable to load monitors');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -113,6 +117,8 @@ export const Dashboard = () => {
     try {
       const data = await api.get('/endpoints');
       setEndpoints(data);
+      setLoadError(null);
+      api.get('/endpoints/usage').then(setUsage).catch(() => {});
 
       const historyEntries = await Promise.allSettled(
         data.map((ep) =>
@@ -127,13 +133,15 @@ export const Dashboard = () => {
       }
       setHistory(next);
     } catch (err) {
-      console.error('Failed to refetch endpoints:', err);
+      setLoadError(err.message || 'Unable to refresh monitors');
     }
   }, []);
 
   useEffect(() => {
     if (!socket) return;
 
+    const handleConnect = () => { void refetchEndpoints(); };
+    socket.on('connect', handleConnect);
     const handlePingResult = (result) => {
       setEndpoints((prev) =>
         prev.map((ep) =>
@@ -185,6 +193,7 @@ export const Dashboard = () => {
     socket.on('endpoint:updated', handleEndpointUpdated);
     socket.on('endpoint:deleted', handleEndpointDeleted);
     return () => {
+      socket.off('connect', handleConnect);
       socket.off('ping:result', handlePingResult);
       socket.off('endpoint:created', handleEndpointCreated);
       socket.off('endpoint:updated', handleEndpointUpdated);
@@ -206,8 +215,7 @@ export const Dashboard = () => {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return endpoints.filter((ep) => {
-      if (statusFilter === 'up' && ep.status !== 'UP') return false;
-      if (statusFilter === 'down' && ep.status !== 'DOWN') return false;
+      if (statusFilter !== 'all' && monitorStatus(ep).toLowerCase() !== statusFilter) return false;
       if (!q) return true;
       return (
         ep.name.toLowerCase().includes(q) ||
@@ -217,14 +225,12 @@ export const Dashboard = () => {
   }, [endpoints, query, statusFilter]);
 
   const summary = useMemo(() => {
-    const total = endpoints.length;
-    const down = endpoints.filter((ep) => ep.status === 'DOWN').length;
-    const up = total - down;
+    const { total, down, up, pending } = countMonitorStatuses(endpoints);
 
-    const withLatency = endpoints.filter((ep) => ep.lastResponseTime != null);
+    const withLatency = endpoints.map(ep => ep.lastResponseTime ?? ep.pingLogs?.[0]?.responseTimeMs).filter(value => value != null);
     const avgLatency =
       withLatency.length > 0
-        ? Math.round(withLatency.reduce((acc, ep) => acc + ep.lastResponseTime, 0) / withLatency.length)
+        ? Math.round(withLatency.reduce((acc, value) => acc + value, 0) / withLatency.length)
         : null;
 
     let uptimeSum = 0;
@@ -239,15 +245,15 @@ export const Dashboard = () => {
     }
     const avgUptime = uptimeCount > 0 ? Math.round(uptimeSum / uptimeCount) : null;
 
-    return { total, up, down, avgLatency, avgUptime };
+    return { total, up, down, pending, avgLatency, avgUptime };
   }, [endpoints, history]);
 
-  const allOperational = summary.total > 0 && summary.down === 0;
+  const allOperational = summary.total > 0 && summary.up === summary.total && !loadError;
   const subtitle = summary.total === 0
     ? 'No endpoints monitored yet'
     : summary.down > 0
       ? `${summary.down} of ${summary.total} endpoints down`
-      : `${summary.total} endpoints · all operational`;
+      : summary.pending > 0 ? `${summary.pending} awaiting first check` : `${summary.total} endpoints · all operational`;
 
   const atCap = usage ? usage.usage.endpoints >= usage.limits.maxEndpoints : false;
   const usageLabel = usage
@@ -294,7 +300,7 @@ export const Dashboard = () => {
             <div className="status-strip__status">
               <span
                 className={`status-dot status-dot--lg ${
-                  summary.total === 0
+                  summary.total === 0 || (summary.pending > 0 && summary.down === 0) || loadError
                     ? 'status-dot--neutral'
                     : allOperational
                       ? 'status-dot--up status-dot--pulse'
@@ -304,18 +310,18 @@ export const Dashboard = () => {
               />
               <div>
                 <div className="status-strip__title">
-                  {summary.total === 0
+                  {loadError ? 'Monitoring data unavailable' : summary.total === 0
                     ? 'Nothing monitored yet'
                     : allOperational
                       ? 'All systems operational'
-                      : `${summary.down} ${summary.down === 1 ? 'endpoint is' : 'endpoints are'} down`}
+                      : summary.down > 0 ? `${summary.down} ${summary.down === 1 ? 'endpoint is' : 'endpoints are'} down` : 'Awaiting first checks'}
                 </div>
                 <div className="status-strip__sub">
-                  {summary.total === 0
+                  {loadError ? 'Refresh to obtain current status' : summary.total === 0
                     ? 'Add an endpoint to start collecting signals'
                     : allOperational
-                      ? `Last check signal received just now`
-                      : 'Incidents may have triggered email alerts'}
+                      ? 'Latest available checks are operational'
+                      : summary.down > 0 ? 'Incidents may have triggered email alerts' : 'Status is not known until the first check completes'}
                 </div>
               </div>
             </div>
@@ -374,9 +380,10 @@ export const Dashboard = () => {
             />
           </div>
 
+          {loadError && <Card><EmptyState icon={Wifi} title="Unable to load current monitors" description="Check your connection and retry. Previously loaded monitors may be stale." action={<Button onClick={refetchEndpoints}>Retry</Button>} /></Card>}
           {loading ? (
             <BoardSkeleton count={5} />
-          ) : endpoints.length === 0 ? (
+          ) : endpoints.length === 0 && !loadError ? (
             <Card>
               <EmptyState
                 icon={Wifi}
@@ -397,7 +404,7 @@ export const Dashboard = () => {
                 description={
                   query
                     ? `Nothing matches "${query}". Try a different name or URL.`
-                    : `No ${statusFilter === 'up' ? 'operational' : 'down'} endpoints right now.`
+                    : `No ${statusFilter === 'up' ? 'operational' : statusFilter} endpoints right now.`
                 }
               />
             </Card>
@@ -413,7 +420,9 @@ export const Dashboard = () => {
               </div>
 
               {filtered.map((ep) => {
-                const isUp = ep.status === 'UP';
+                const status = monitorStatus(ep);
+                const isUp = status === 'UP';
+                const pending = status === 'PENDING';
                 const logs = history[ep.id] || [];
                 const okCount = logs.filter((l) => l.isUp).length;
                 const uptime = logs.length > 0 ? Math.round((okCount / logs.length) * 100) : null;
@@ -438,14 +447,14 @@ export const Dashboard = () => {
                       }
                     }}
                   >
-                    <span className={`board__rail ${isUp ? '' : 'board__rail--down'}`} aria-hidden="true" />
+                    <span className={`board__rail ${isUp || pending ? '' : 'board__rail--down'}`} aria-hidden="true" />
                     <div className="board__cell board__cell--name">
                       <div className="board__name">{ep.name}</div>
                       <div className="board__url">{ep.url}</div>
                     </div>
                     <div className="board__cell board__cell--status">
-                      <Badge tone={isUp ? 'up' : 'down'} dot pulse>
-                        {isUp ? 'Operational' : 'Down'}
+                      <Badge tone={pending ? 'neutral' : isUp ? 'up' : 'down'} dot pulse={!pending}>
+                        {pending ? 'Pending' : isUp ? 'Operational' : 'Down'}
                       </Badge>
                     </div>
                     <div className="board__cell board__cell--latency">
@@ -470,8 +479,8 @@ export const Dashboard = () => {
                       <span className="board__value board__value--muted">{formatInterval(ep.intervalMs)}</span>
                     </div>
                     <div className="board__cell board__cell--meta">
-                      <span className={`board__value ${ep.lastChecked ? '' : 'board__value--muted'}`}>
-                        {ep.lastChecked ? <RelativeTime time={ep.lastChecked} /> : 'pending first check'}
+                      <span className={`board__value ${lastCheck(ep) ? '' : 'board__value--muted'}`}>
+                        {lastCheck(ep) ? <RelativeTime time={lastCheck(ep)} /> : 'pending first check'}
                       </span>
                     </div>
                   </div>

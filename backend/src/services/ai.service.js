@@ -1,6 +1,7 @@
 const axios = require('axios');
 const config = require('../config/env');
 const logger = require('../lib/logger');
+const { issueAiContextToken } = require('../lib/ai-context-token');
 
 const SCOPE = 'AIService';
 
@@ -23,6 +24,7 @@ async function checkAiHealth() {
   try {
     const response = await axios.get(`${config.aiService.url}/health`, {
       headers: buildHeaders(),
+      proxy: false,
       timeout: 5000,
       validateStatus: () => true,
     });
@@ -39,16 +41,17 @@ async function checkAiStatus() {
   return { deployed, healthy: health.available, health };
 }
 
-async function runInvestigation({ incidentId, endpointId }) {
+async function runInvestigation({ incidentId, endpointId, ownerUserId }) {
   if (!aiConfigured()) {
     throw new Error('AI_SERVICE_URL / AI_SERVICE_TOKEN not configured');
   }
 
   const response = await axios.post(
     `${config.aiService.url}/investigate`,
-    { incidentId, endpointId },
+    { incidentId, endpointId, contextToken: issueAiContextToken({ incidentId, ownerUserId }) },
     {
       headers: buildHeaders(),
+      proxy: false,
       timeout: config.aiService.timeoutMs,
       validateStatus: () => true,
     }

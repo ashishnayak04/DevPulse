@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  NODE_VERSION: '20'
+  NODE_VERSION: '22'
   PYTHON_VERSION: '3.11'
 
 jobs:
@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install backend deps (for prisma)
-        run: npm --prefix backend install
+        run: npm --prefix backend ci
       - name: Prisma schema validation
         working-directory: backend
         run: npx prisma validate
@@ -75,7 +75,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: backend/package-lock.json
-      - run: npm --prefix backend install
+      - run: npm --prefix backend ci
       - name: Generate Prisma client
         working-directory: backend
         run: npx prisma generate
@@ -94,6 +94,9 @@ jobs:
         run: |
           set -o pipefail
           node scripts/load-test.js 2>&1 | tee load.log
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
       - name: AI service venv (for smoke test)
         run: |
           python -m venv ai-service/.venv
@@ -104,11 +107,19 @@ jobs:
         run: |
           set -o pipefail
           timeout 300 node scripts/smoke-test.js 2>&1 | tee smoke.log
+      - name: Production-mode synthetic incident lifecycle
+        id: lifecycle
+        working-directory: backend
+        env:
+          REDIS_URL: redis://localhost:6379/14
+        run: |
+          set -o pipefail
+          timeout 120 node scripts/lifecycle-smoke.js 2>&1 | tee lifecycle.log
       - name: Publish failure annotations
-        if: always() && (steps.tests.conclusion == 'failure' || steps.load.conclusion == 'failure' || steps.smoke.conclusion == 'failure')
+        if: always() && (steps.tests.conclusion == 'failure' || steps.load.conclusion == 'failure' || steps.smoke.conclusion == 'failure' || steps.lifecycle.conclusion == 'failure')
         working-directory: backend
         run: |
-          node -e "const fs=require('fs'); const logs=['test.log','load.log','smoke.log']; const esc=t=>t.replace(/%/g,'%25').replace(/\r/g,'').replace(/\n/g,'%0A'); const rx=/ FAIL |[×✕]|Error:|AssertionError|expected|RESULT:|PASS  [A-Z]/; for (const f of logs){ let s; try{ s=fs.readFileSync(f,'utf8'); }catch{ continue; } const hits=(s.split('\n').filter(l=>rx.test(l))||[]).slice(0,60); const body=hits.length?hits.join('\n'):s.slice(-1500); process.stdout.write('::error::['+f+'] '+esc(body).slice(0,24000)+'\n'); }"
+          node -e "const fs=require('fs'); const logs=['test.log','load.log','smoke.log','lifecycle.log']; const esc=t=>t.replace(/%/g,'%25').replace(/\r/g,'').replace(/\n/g,'%0A'); const rx=/ FAIL |[×✕]|Error:|AssertionError|expected|RESULT:|PASS  [A-Z]/; for (const f of logs){ let s; try{ s=fs.readFileSync(f,'utf8'); }catch{ continue; } const hits=(s.split('\n').filter(l=>rx.test(l))||[]).slice(0,60); const body=hits.length?hits.join('\n'):s.slice(-1500); process.stdout.write('::error::['+f+'] '+esc(body).slice(0,24000)+'\n'); }"
 
   frontend-build:
     name: Frontend build
@@ -120,7 +131,8 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm --prefix frontend install
+      - run: npm --prefix frontend ci
+      - run: node --test frontend/tests/*.test.mjs
       - run: npm --prefix frontend run build
 
   ai-service:

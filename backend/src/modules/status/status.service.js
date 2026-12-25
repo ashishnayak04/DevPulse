@@ -17,7 +17,7 @@ const EFFECTIVE_CONFIG_DEFAULTS = {
 };
 
 function buildCacheKey(username) {
-  return `status:${username}`;
+  return `status:v2:${username}`;
 }
 
 async function invalidateStatusCache(username) {
@@ -30,7 +30,6 @@ async function buildBaseStatusData(user) {
     select: {
       id: true,
       name: true,
-      url: true,
       status: true,
       pingLogs: {
         orderBy: { checkedAt: 'desc' },
@@ -51,7 +50,6 @@ async function buildBaseStatusData(user) {
     endpoints: endpoints.map((ep) => ({
       id: ep.id,
       name: ep.name,
-      url: ep.url,
       status: ep.status,
       lastChecked: ep.pingLogs[0]?.checkedAt || null,
       lastResponseTime: ep.pingLogs[0]?.responseTimeMs || null,
@@ -71,7 +69,7 @@ async function getStatusExtras(userId, now = new Date()) {
       where: { userId },
       select: { title: true, description: true, accentColor: true, showLatency: true },
     }),
-    prisma.endpoint.findMany({ where: { userId }, select: { id: true, name: true } }),
+    prisma.endpoint.findMany({ where: { userId, isActive: true }, select: { id: true, name: true } }),
     prisma.maintenanceWindow.findMany({
       where: { userId, startsAt: { lte: maintenanceCutoff }, endsAt: { gte: now } },
       orderBy: { startsAt: 'asc' },

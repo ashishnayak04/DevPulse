@@ -13,6 +13,7 @@ process.env.AI_SERVICE_TOKEN = 'smoke-ai-secret';
 
 const { createApp } = require('../src/app');
 const prisma = require('../src/lib/prisma');
+const { issueAiContextToken } = require('../src/lib/ai-context-token');
 const { initInvestigationWorker, getInvestigationWorker } = require('../src/workers/investigation.worker');
 const { initVerificationWorker, getVerificationWorker } = require('../src/workers/verify.worker');
 const { initGitWorker, getGitWorker } = require('../src/workers/git.worker');
@@ -182,9 +183,9 @@ async function main() {
   // ─── DevPulse 2.0: AI investigation flow (requires Redis for the queue) ───
   const redisAvailable = await new Promise((resolve) => {
     const { Redis } = require('ioredis');
-    const client = new Redis({ host: '127.0.0.1', port: 6379, family: 4, lazyConnect: true, maxRetriesPerRequest: 1 });
+    const client = new Redis(process.env.REDIS_URL || 'redis://127.0.0.1:6379', { family: 4, lazyConnect: true, maxRetriesPerRequest: 1 });
     client.connect()
-      .then(() => { resolve(client.status === 'ready'); client.disconnect().catch(() => {}); })
+      .then(() => { resolve(client.status === 'ready'); client.disconnect(); })
       .catch(() => { resolve(false); });
   });
 
@@ -347,15 +348,18 @@ async function main() {
     check('investigation confidence within bounds', typeof inv4?.confidence === 'number' && inv4.confidence >= 0 && inv4.confidence <= 1, JSON.stringify(inv4?.confidence));
 
     // Internal AI-context endpoint: token guard + tool dispatch (agent-facing).
+    const scopedHeaders = aiHeaders({ 'X-DevPulse-Context': issueAiContextToken({ incidentId: incident.id, ownerUserId: userId }) });
     const internalNoAuth = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: incident.id } });
     check('internal ai-context rejects missing token', internalNoAuth.status === 401, JSON.stringify(internalNoAuth.json));
     const internalWrong = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: incident.id } }, null, aiHeaders({ 'X-DevPulse-Token': 'wrong-secret' }));
     check('internal ai-context rejects bad token', internalWrong.status === 401, JSON.stringify(internalWrong.json));
-    const internalUnknown = await request('POST', '/api/internal/ai-context', { tool: 'no_such_tool', arguments: {} }, null, aiHeaders());
+    const internalNoScope = await request('POST', '/api/internal/ai-context', { tool: 'list_recent_investigations' }, null, aiHeaders());
+    check('internal ai-context rejects missing investigation scope', internalNoScope.status === 403, JSON.stringify(internalNoScope.json));
+    const internalUnknown = await request('POST', '/api/internal/ai-context', { tool: 'no_such_tool', arguments: {} }, null, scopedHeaders);
     check('internal ai-context unknown tool 400', internalUnknown.status === 400 && internalUnknown.json?.error?.code === 'UNKNOWN_TOOL', JSON.stringify(internalUnknown.json));
-    const internalTimeline = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: incident.id } }, null, aiHeaders());
+    const internalTimeline = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: incident.id } }, null, scopedHeaders);
     check('internal ai-context timeline tool works', internalTimeline.status === 200 && internalTimeline.json?.data?.incident?.id === incident.id, JSON.stringify(internalTimeline.json));
-    const internalUnknownIncident = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: '00000000-0000-0000-0000-000000000001' } }, null, aiHeaders());
+    const internalUnknownIncident = await request('POST', '/api/internal/ai-context', { tool: 'get_timeline', arguments: { incidentId: '00000000-0000-0000-0000-000000000001' } }, null, scopedHeaders);
     check('internal ai-context 404 for unknown incident', internalUnknownIncident.status === 404, JSON.stringify(internalUnknownIncident.json));
 
     await getInvestigationWorker().close();
@@ -505,10 +509,10 @@ async function main() {
     check('github repo deployments list', repoDeploys.status === 200 && repoDeploys.json.data.items.length === 1, JSON.stringify(repoDeploys.json));
 
     // ─── DevPulse 2.0 Phase 5: Code Intelligence ───
-    const changedFiles = await request('POST', '/api/internal/ai-context', { tool: 'get_changed_files', arguments: { incidentId: incident.id, repositoryId: repo.id } }, null, aiHeaders());
+    const changedFiles = await request('POST', '/api/internal/ai-context', { tool: 'get_changed_files', arguments: { incidentId: incident.id, repositoryId: repo.id } }, null, scopedHeaders);
     const cf = changedFiles.json?.data;
     check('get_changed_files ranks by failure-signal proximity', changedFiles.status === 200 && Array.isArray(cf?.files) && cf.files.length === 1 && cf.files[0].filename === 'src/server.js' && typeof cf.files[0].relevance === 'number' && cf.files[0].relevance > 0 && typeof cf.files[0].minutesFromSignal === 'number' && !!cf.files[0].changedBy && !!cf?.signalAt, JSON.stringify(cf));
-    const sourceInspect = await request('POST', '/api/internal/ai-context', { tool: 'inspect_source_file', arguments: { incidentId: incident.id, repositoryId: repo.id, path: 'src/server.js' } }, null, aiHeaders());
+    const sourceInspect = await request('POST', '/api/internal/ai-context', { tool: 'inspect_source_file', arguments: { incidentId: incident.id, repositoryId: repo.id, path: 'src/server.js' } }, null, scopedHeaders);
     check('inspect_source_file guarded without GITHUB_TOKEN', sourceInspect.status === 400 && sourceInspect.json?.error?.code === 'GITHUB_NOT_CONFIGURED', JSON.stringify(sourceInspect.json));
 
     const repoForeign = await request('GET', `/api/github/repos/${repo.id}/commits`, null, user2Token);

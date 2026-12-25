@@ -155,11 +155,16 @@ async function getFileContent({ owner, name, path, ref }) {
     });
   }
 
-  if (!path) {
-    throw new HttpError('File path is required', { statusCode: 400, code: 'GITHUB_INVALID_PATH' });
+  // Tool paths are model-controlled. Keep the HTTP request inside the
+  // selected repository's contents route; do not allow URL path traversal.
+  const segments = typeof path === 'string' ? path.split('/') : [];
+  if (!segments.length || segments.some((part) =>
+    !part || part === '.' || part === '..' || /[\\\x00-\x1f\x7f]/.test(part) || /%(?:2e|2f|5c|25)/i.test(part)
+  )) {
+    throw new HttpError('A repository-relative file path is required', { statusCode: 400, code: 'GITHUB_INVALID_PATH' });
   }
-
-  const cacheKey = `${owner}/${name}/${String(path).replace(/\\/g, '/')}@${ref || ''}`;
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const cacheKey = `${owner}/${name}/${encodedPath}@${ref || ''}`;
   const hit = codeCache.get(cacheKey);
   if (hit && hit.expiresAt > Date.now()) {
     return { ...hit.value, cached: true };
@@ -167,7 +172,7 @@ async function getFileContent({ owner, name, path, ref }) {
 
   try {
     const { data } = await axios.get(
-      `${GITHUB_API}/repos/${owner}/${name}/contents/${String(path).replace(/^\/+/, '')}`,
+      `${GITHUB_API}/repos/${owner}/${name}/contents/${encodedPath}`,
       {
         headers: githubHeaders(),
         timeout: 15000,
@@ -188,8 +193,8 @@ async function getFileContent({ owner, name, path, ref }) {
       sha: data.sha,
       size: data.size || 0,
       url: data.html_url || null,
-      content,
-      truncated: content === null || (content && content.length > 20000),
+      content: content === null ? null : content.slice(0, 20000),
+      truncated: content === null || content.length > 20000,
       cached: false,
     };
     cacheCode(cacheKey, value);

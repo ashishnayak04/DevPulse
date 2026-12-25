@@ -1,5 +1,8 @@
 const { z } = require('zod');
 const constants = require('../../constants');
+const { isValidHttpTarget } = require('../../lib/public-http-target');
+
+const endpointUrl = z.string().url('Must be a valid URL').refine(isValidHttpTarget, 'Use a public HTTP(S) URL without embedded credentials');
 
 const intervalValidation = z
   .number()
@@ -8,7 +11,7 @@ const intervalValidation = z
   .max(constants.monitoring.maxIntervalMs, 'Maximum interval is 1 hour');
 
 const methodValidation = z.enum(['GET', 'POST', 'HEAD', 'PUT'], {
-  errorMap: () => ({ message: 'Method must be one of GET, POST, HEAD, PUT' }),
+  error: 'Method must be one of GET, POST, HEAD, PUT',
 });
 
 const headersValidation = z
@@ -31,8 +34,7 @@ const bodyValidation = z.string().max(10000, 'Body must be at most 10000 charact
 
 const expectedStatusCodesValidation = z
   .array(z.number().int().min(100).max(599))
-  .max(20, 'At most 20 expected status codes')
-  .default([]);
+  .max(20, 'At most 20 expected status codes');
 
 const keywordMatchValidation = z.string().trim().min(1, 'Keyword match cannot be empty').max(200).nullable();
 
@@ -46,12 +48,12 @@ const sslExpiryDaysValidation = z
 
 const createEndpointSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100),
-  url: z.string().url('Must be a valid URL'),
+  url: endpointUrl,
   intervalMs: intervalValidation.optional().default(constants.monitoring.defaultIntervalMs),
   method: methodValidation.default('GET'),
   headers: headersValidation.optional(),
   body: bodyValidation.optional(),
-  expectedStatusCodes: expectedStatusCodesValidation,
+  expectedStatusCodes: expectedStatusCodesValidation.default([]),
   keywordMatch: keywordMatchValidation.optional(),
   sslCheck: sslCheckValidation.default(false),
   sslExpiryDays: sslExpiryDaysValidation.default(30),
@@ -59,7 +61,7 @@ const createEndpointSchema = z.object({
 
 const updateEndpointSchema = z.object({
   name: z.string().min(1).max(100).optional(),
-  url: z.string().url('Must be a valid URL').optional(),
+  url: endpointUrl.optional(),
   intervalMs: intervalValidation.optional(),
   method: methodValidation.optional(),
   headers: headersValidation.optional(),

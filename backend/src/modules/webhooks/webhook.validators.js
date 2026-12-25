@@ -1,11 +1,12 @@
 const { z } = require('zod');
+const { isValidHttpTarget } = require('../../lib/public-http-target');
 
 const webhookType = z.enum(['GENERIC', 'SLACK', 'DISCORD']).default('GENERIC');
 
 const urlValidation = z
   .string()
   .url('Must be a valid URL')
-  .regex(/^https?:\/\//, 'Webhook URL must use http or https');
+  .refine(isValidHttpTarget, 'Use a public HTTP(S) URL without embedded credentials');
 
 const createWebhookSchema = z.object({
   url: urlValidation,

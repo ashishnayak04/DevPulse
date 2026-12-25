@@ -182,6 +182,7 @@ async function createDeployment(user, data) {
 async function updateDeploymentStatus(deploymentId, user, { status, completedAt }) {
   await assertOwnedDeployment(deploymentId, user.id);
 
+  const previous = await prisma.deployment.findUnique({ where: { id: deploymentId }, select: { status: true } });
   const deployment = await prisma.deployment.update({
     where: { id: deploymentId },
     data: {
@@ -193,6 +194,10 @@ async function updateDeploymentStatus(deploymentId, user, { status, completedAt 
     },
   });
 
+  // A pending deployment becoming completed is also a fix-verification trigger.
+  if (deployment.status === 'completed' && previous?.status !== 'completed') {
+    maybeAutoVerify(deployment, user.id);
+  }
   return deployment;
 }
 

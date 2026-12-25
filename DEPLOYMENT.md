@@ -7,7 +7,7 @@ DevPulse 2.0 ships two processes:
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22.12+ or 24
 - PostgreSQL 16+ and Redis 7+ (for self-hosted deploy)
 - Python 3.11+ (for the ai-service; assures a local venv at `ai-service/.venv`)
 - Optional: Docker + Docker Compose for the local stack (`Option 0`)
@@ -67,6 +67,8 @@ LOG_FORMAT=json           # optional: force JSON log lines in any environment
 The repo includes `docker-compose.yml` which provisions PostgreSQL, Redis, the web app and the ai-service:
 
 ```bash
+export JWT_SECRET="$(openssl rand -base64 32)"
+export JWT_REFRESH_SECRET="$(openssl rand -base64 32)"
 docker compose up --build
 ```
 
@@ -74,7 +76,7 @@ docker compose up --build
 - AI service: http://localhost:8000 (docs at `/docs`, liveness at `/healthz`)
 - PostgreSQL on `localhost:5432` and Redis on `localhost:6379`
 
-All secrets come from the host environment or Compose defaults; nothing secret is baked into the images (see `.dockerignore`). `AI_SERVICE_TOKEN`, `AI_API_KEY`, `GITHUB_TOKEN`, etc. are wired through from your shell.
+This Compose file is for local testing only. Ports bind to loopback, and both JWT secrets must be supplied by the environment; no secrets are baked into images (see `.dockerignore`). `AI_SERVICE_TOKEN`, `AI_API_KEY`, `GITHUB_TOKEN`, etc. are wired through from your shell.
 
 ---
 
@@ -108,7 +110,7 @@ After the first deploy, go to your Render dashboard:
 
 ## Option 2: Fly.io
 
-Fly deploys Node.js apps natively (buildpacks); the AI service runs as a **second app**.
+Fly uses the web Dockerfile for Node.js; the AI service runs as a **second app**.
 
 ### Setup
 
@@ -168,7 +170,7 @@ fly deploy --config fly-ai.toml
 ### Run Migrations
 
 ```bash
-fly ssh console -C "npx prisma migrate deploy"
+fly ssh console -C "npm run db:migrate:deploy"
 ```
 
 ---
@@ -178,7 +180,7 @@ fly ssh console -C "npx prisma migrate deploy"
 ### 1. Provision a server (Ubuntu 22.04)
 
 Requirements:
-- Node.js 18+
+- Node.js 22.12+ or 24
 - PostgreSQL 16+
 - Redis 7+
 - Python 3.11+
@@ -199,8 +201,8 @@ sudo -u postgres psql -c "CREATE DATABASE devpulse OWNER devpulse;"
 git clone https://github.com/your-org/devpulse.git
 cd devpulse
 
-# Install backend deps
-npm run install:all
+# Build the dashboard and generate the backend client
+npm run build
 
 # Configure env
 cp backend/.env.example backend/.env
@@ -304,7 +306,7 @@ sudo certbot --nginx -d your-domain.com
 - [ ] Replace SMTP credentials with production email/app password
 - [ ] Set `NODE_ENV=production`
 - [ ] Set `FRONTEND_URL` to the actual production URL
-- [ ] Set a single shared `AI_SERVICE_TOKEN` on **both** the backend and the ai-service
+- [ ] Set a strong, randomly generated shared `AI_SERVICE_TOKEN` on **both** the backend and the ai-service
 - [ ] Set `AI_SERVICE_URL` (backend) and `NODE_API_URL` (ai-service) to the right production URLs
 - [ ] Configure `GITHUB_TOKEN` (or GitHub App auth) if you want repo intelligence
 - [ ] Enable HTTPS (Render/Fly/Railway do this automatically; Nginx+Certbot for VPS)
@@ -312,3 +314,15 @@ sudo certbot --nginx -d your-domain.com
 - [ ] Configure database backups (Render/Railway have built-in; for VPS use `pg_dump` cron)
 - [ ] Adjust rate limit in `src/middleware/rate-limiters.js` if needed (default: 100 req/min per IP)
 - [ ] Run `node backend/scripts/load-test.js` once after deploy to confirm queue throughput at your plan scale
+## Before inviting users
+
+- Use always-on hosting for the web and workers. The free Blueprint is a trial configuration, not a production capacity or uptime guarantee. Render Free blocks outbound SMTP on ports 25, 465 and 587, spins down idle web services, and its Free Key Value loses state on restart. Gmail SMTP in the example cannot work there. Use an always-on staging host with a permitted mail transport for the full signup, recovery and alert checks; a webhook-only trial cannot validate mail delivery. Review the [Render Free limitations](https://render.com/docs/free) and confirm main-branch and host auto-deploy settings before merging. Keep PostgreSQL and Redis private, maintain database backups, and test a restore.
+- Set a canonical HTTPS `FRONTEND_URL` and `BASE_URL`, explicit database and Redis URLs, and unique random JWT secrets. Leave `TRUST_PROXY_HOPS=0` for direct access. Set it only after confirming the trusted proxy path and preventing direct access to the origin.
+- Configure SMTP and verify signup, resend, password recovery, and alert delivery with controlled test email accounts. Production does not fall back to a third-party demo mailbox when SMTP is unset.
+- Check `/api/health` for process liveness and `/api/ready` for readiness. Readiness requires the dashboard build, PostgreSQL and a connected Redis client; it does not prove delivery by SMTP or optional providers.
+- Public monitors and webhook deliveries use public HTTP(S) destinations only and do not follow redirects. Monitor the final URL when checking response content. Keep network-level restrictions on worker egress as a separate deployment control.
+- In staging, verify fresh migrations, login, monitor creation, scheduled check history, notifications and public status. Confirm worker restart and recovery. Test OAuth, GitHub, and AI only if you plan to enable them. Use your own approved endpoint and email address for live checks.
+
+- Deploy the Node backend/worker and Python AI service from the same revision together (pause/drain investigations during the change). The internal tool API requires the shared secret **and** a short-lived signed investigation capability created from the actual incident owner; the AI model never receives that capability. Check two separate disposable accounts in staging and verify that an investigation sees only its own account's historical reports, Git records and deployments.
+- The current GitHub integration authenticates all repo connections through one application-wide `GITHUB_TOKEN`. For shared/multi-user staging, leave GitHub disabled or use a credential that can read public repositories only; do **not** grant it access to private repositories. Per-account GitHub credentials/installation authorization and revocation must be implemented and tested before enabling private repository integration for multiple users. Review any old investigation reports from pre-scope builds before exposing them (a fix to future lookups cannot clean existing reports).
+- For a release sign-off, point one staging monitor at an owned synthetic endpoint. Make it transition UP → DOWN → UP and confirm one alert and one recovery reach a test inbox or webhook. Restart the worker and confirm scheduled checks resume without duplicate notifications.

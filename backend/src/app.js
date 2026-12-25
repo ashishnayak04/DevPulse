@@ -13,6 +13,9 @@ const logger = require('./lib/logger');
 const { apiLimiter } = require('./middleware/rate-limiters');
 const { errorHandler } = require('./middleware/error-handler');
 const { requestId } = require('./middleware/request-id');
+const { createReadinessCheck } = require('./lib/readiness');
+const prisma = require('./lib/prisma');
+const redis = require('./lib/redis');
 
 const authRoutes = require('./modules/auth/auth.routes');
 const accountRoutes = require('./modules/auth/account.routes');
@@ -37,8 +40,14 @@ const notificationRoutes = require('./modules/notifications/notification.routes'
 const announcementRoutes = require('./modules/admin/announcement.routes');
 const internalRoutes = require('./modules/internal/internal.routes');
 
-function createApp() {
+function createApp({ checkReadiness = createReadinessCheck({
+  prisma,
+  redis,
+  clientBuildPath: config.clientBuildPath,
+  requireClient: config.env === 'production',
+}) } = {}) {
   const app = express();
+  if (config.trustProxyHops > 0) app.set('trust proxy', config.trustProxyHops);
 
   app.use(
     helmet({
@@ -52,7 +61,7 @@ function createApp() {
     const start = process.hrtime.bigint();
     res.on('finish', () => {
       const ms = Number(process.hrtime.bigint() - start) / 1e6;
-      logger.info('HTTP', `${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms.toFixed(1)}ms) request=${req.id}`);
+      logger.info('HTTP', `${req.method} ${req.path} -> ${res.statusCode} (${ms.toFixed(1)}ms) request=${req.id}`);
     });
     next();
   });
@@ -62,6 +71,17 @@ function createApp() {
   app.use('/api/github/hooks', express.raw({ type: () => true, limit: '1mb' }));
   app.use(express.json());
   app.use(passport.initialize());
+
+  app.get('/api/health', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, data: { status: 'healthy', timestamp: new Date().toISOString() } });
+  });
+
+  app.get('/api/ready', async (_req, res) => {
+    const ready = await checkReadiness();
+    res.set('Cache-Control', 'no-store');
+    res.status(ready ? 200 : 503).json({ success: ready, data: { status: ready ? 'ready' : 'not_ready' } });
+  });
 
   app.use('/api', apiLimiter);
 
@@ -94,10 +114,6 @@ function createApp() {
   app.use('/api/announcement', announcementRoutes);
   app.use('/api/admin', adminRoutes);
   app.use('/api/webhooks', webhookRoutes);
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ success: true, data: { status: 'healthy', timestamp: new Date().toISOString() } });
-  });
 
   app.get('*', (req, res) => {
     if (!req.path.startsWith('/api')) {

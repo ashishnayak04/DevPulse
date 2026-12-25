@@ -1,10 +1,5 @@
 /* globals describe, it, expect */
-const { z } = require('zod');
-
-const aiContextSchema = z.object({
-  tool: z.string().min(1, 'tool is required').max(64, 'tool name too long'),
-  arguments: z.record(z.unknown()).optional().default({}),
-});
+const { aiContextSchema } = require('../../src/modules/internal/internal.validators');
 
 describe('aiContextSchema validation', () => {
   it('accepts valid tool call', () => {

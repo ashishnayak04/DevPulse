@@ -78,9 +78,9 @@ export const EditEndpointModal = ({ isOpen, onClose, endpoint, onUpdate }) => {
         intervalMs: parseInt(intervalMs, 10),
         method: advanced.method,
         headers,
-        body: advanced.method === 'POST' || advanced.method === 'PUT' ? advanced.body : '',
+        body: advanced.method === 'POST' || advanced.method === 'PUT' ? advanced.body || null : null,
         expectedStatusCodes: parseExpectedCodes(advanced.expectedCodes),
-        keywordMatch: advanced.keywordMatch.trim(),
+        keywordMatch: advanced.keywordMatch.trim() || null,
         sslCheck: advanced.sslCheck,
         sslExpiryDays: advanced.sslExpiryDays,
       });

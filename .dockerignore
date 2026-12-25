@@ -10,6 +10,7 @@ ai-service/.venv
 logs
 *.log
 **/.env
+**/.env.*
 .env
 .env.*
 coverage

@@ -29,7 +29,7 @@ async function schedulePing(endpoint) {
     }
   );
 
-  logger.info('Scheduler', `Scheduled ping for ${endpoint.name} (${endpoint.url}) every ${endpoint.intervalMs}ms`);
+  logger.info('Scheduler', `Scheduled ping for ${endpoint.name} every ${endpoint.intervalMs}ms`);
 }
 
 async function removePing(endpointId) {
