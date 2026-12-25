@@ -20,6 +20,7 @@ def require_service_token(x_dev_pulse_token: str | None = Header(default=None, a
 class InvestigateRequest(BaseModel):
     incidentId: str = Field(min_length=1, max_length=64)
     endpointId: str | None = None
+    contextToken: str = Field(min_length=1, max_length=1024)
 
 
 @app.get("/health")
@@ -51,7 +52,7 @@ async def investigate(
 ) -> dict:
     try:
         result: InvestigationResult = await agent.run_investigation(
-            request.incidentId, request.endpointId
+            request.incidentId, request.endpointId, context_token=request.contextToken
         )
     except agent.InvestigationBudgetError as exc:
         raise HTTPException(

@@ -245,7 +245,11 @@ async function buildTimelineForIncident(incident) {
       orderBy: { sentAt: 'asc' },
     }),
     prisma.deployment.findMany({
-      where: { userId: incident.endpoint.userId, deployedAt: { gte: windowStart, lte: windowEnd } },
+      where: {
+        userId: incident.endpoint.userId,
+        OR: [{ repositoryId: null }, { repository: { userId: incident.endpoint.userId } }],
+        deployedAt: { gte: windowStart, lte: windowEnd },
+      },
       orderBy: { deployedAt: 'asc' },
       take: intelligence.maxTimelineDeployments,
       include: {
@@ -286,7 +290,7 @@ async function buildTimelineForIncident(incident) {
   }
 
   for (const alert of alerts) {
-    events.push(alertEvent(alert, alert.incidentId || incidentId));
+    events.push(alertEvent(alert, alert.incidentId || incident.id));
   }
 
   for (const deployment of deployments) {

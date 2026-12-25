@@ -13,9 +13,9 @@ function tokenize(value) {
     .filter(Boolean);
 }
 
-async function resolveIncident(incidentId) {
-  const incident = await prisma.incident.findUnique({
-    where: { id: incidentId },
+async function resolveIncident({ incidentId, ownerUserId }) {
+  const incident = await prisma.incident.findFirst({
+    where: { id: incidentId, endpoint: { userId: ownerUserId } },
     include: {
       endpoint: { select: { id: true, name: true, url: true, userId: true } },
       updates: { orderBy: { createdAt: 'asc' } },
@@ -28,6 +28,9 @@ async function resolveIncident(incidentId) {
 }
 
 async function resolveRepoForIncident(repositoryId, incident) {
+  if (typeof repositoryId !== 'string' || !repositoryId) {
+    throw new HttpError('Repository not found', { statusCode: 404, code: 'NOT_FOUND' });
+  }
   const repo = await prisma.gitRepository.findFirst({
     where: { id: repositoryId, userId: incident.endpoint.userId },
     select: { id: true, userId: true, owner: true, name: true, fullName: true, defaultBranch: true },
@@ -39,11 +42,17 @@ async function resolveRepoForIncident(repositoryId, incident) {
 }
 
 async function resolveDeployment(deploymentId, incident) {
+  if (typeof deploymentId !== 'string' || !deploymentId) return null;
   return prisma.deployment.findFirst({
-    where: { id: deploymentId, userId: incident.endpoint.userId },
+    where: {
+      id: deploymentId,
+      userId: incident.endpoint.userId,
+      OR: [{ repositoryId: null }, { repository: { userId: incident.endpoint.userId } }],
+    },
     include: {
       repository: { select: { id: true, fullName: true } },
       commits: {
+        where: { commit: { repository: { userId: incident.endpoint.userId } } },
         include: {
           commit: {
             select: { id: true, sha: true, message: true, author: true, authorEmail: true, authorDate: true, url: true },
@@ -55,10 +64,9 @@ async function resolveDeployment(deploymentId, incident) {
 }
 
 const resolvers = {
-  async get_incident({ incidentId }) {
-    const incident = await resolveIncident(incidentId);
+  async get_incident(_args, incident) {
     const investigation = await prisma.investigation.findUnique({
-      where: { incidentId },
+      where: { incidentId: incident.id },
       select: { id: true, status: true, summary: true, rootCause: true },
     });
     const failureZoom = new Date(incident.startedAt).getTime() - constants.intelligence.preRollMinutes * MINUTE_MS;
@@ -84,8 +92,7 @@ const resolvers = {
     };
   },
 
-  async get_ping_logs({ incidentId, start, end, limit }) {
-    const incident = await resolveIncident(incidentId);
+  async get_ping_logs({ start, end, limit }, incident) {
     const clamp = Math.min(Math.max(parseInt(limit, 10) || 300, 1), 500);
     const windowStart = start ? new Date(start) : new Date(new Date(incident.startedAt).getTime() - constants.intelligence.preRollMinutes * MINUTE_MS);
     const windowEnd = end ? new Date(end) : incident.resolvedAt || new Date();
@@ -100,8 +107,7 @@ const resolvers = {
     };
   },
 
-  async get_alerts({ incidentId }) {
-    const incident = await resolveIncident(incidentId);
+  async get_alerts(_args, incident) {
     const windowStart = new Date(new Date(incident.startedAt).getTime() - constants.intelligence.preRollMinutes * MINUTE_MS);
     const windowEnd = incident.resolvedAt || new Date();
     const alerts = await prisma.alert.findMany({
@@ -118,13 +124,11 @@ const resolvers = {
     };
   },
 
-  async get_timeline({ incidentId }) {
-    const incident = await resolveIncident(incidentId);
+  async get_timeline(_args, incident) {
     return buildTimelineForIncident(incident);
   },
 
-  async get_deployment({ incidentId, deploymentId }) {
-    const incident = await resolveIncident(incidentId);
+  async get_deployment({ deploymentId }, incident) {
     const deployment = await resolveDeployment(deploymentId, incident);
     if (!deployment) {
       throw new HttpError('Deployment not found', { statusCode: 404, code: 'NOT_FOUND' });
@@ -132,8 +136,7 @@ const resolvers = {
     return deployment;
   },
 
-  async get_git_commit({ incidentId, repositoryId, sha }) {
-    const incident = await resolveIncident(incidentId);
+  async get_git_commit({ repositoryId, sha }, incident) {
     await resolveRepoForIncident(repositoryId, incident);
     const commit = await prisma.gitCommit.findUnique({
       where: { repositoryId_sha: { repositoryId, sha } },
@@ -145,14 +148,16 @@ const resolvers = {
     return { repositoryId, commit };
   },
 
-  async get_git_diff({ incidentId, repositoryId, sha }) {
-    const incident = await resolveIncident(incidentId);
+  async get_git_diff({ repositoryId, sha }, incident) {
     await resolveRepoForIncident(repositoryId, incident);
     const commit = await prisma.gitCommit.findUnique({
       where: { repositoryId_sha: { repositoryId, sha } },
       include: {
         fileChanges: { orderBy: { filename: 'asc' } },
-        deploymentLinks: { include: { deployment: { select: { id: true, environment: true, deployedAt: true } } } },
+        deploymentLinks: {
+          where: { deployment: { userId: incident.endpoint.userId } },
+          include: { deployment: { select: { id: true, environment: true, deployedAt: true } } },
+        },
       },
     });
     if (!commit) {
@@ -171,8 +176,7 @@ const resolvers = {
     };
   },
 
-  async get_changed_files({ incidentId, repositoryId, sha, baseSha }) {
-    const incident = await resolveIncident(incidentId);
+  async get_changed_files({ repositoryId, sha, baseSha }, incident) {
     await resolveRepoForIncident(repositoryId, incident);
     const commits = await prisma.gitCommit.findMany({
       where: { repositoryId },
@@ -252,22 +256,19 @@ const resolvers = {
     };
   },
 
-  async inspect_source_file({ incidentId, repositoryId, path, sha }) {
-    const incident = await resolveIncident(incidentId);
+  async inspect_source_file({ repositoryId, path, sha }, incident) {
     const repo = await resolveRepoForIncident(repositoryId, incident);
     return getFileContent({ owner: repo.owner, name: repo.name, path, ref: sha || repo.defaultBranch });
   },
 
-  async search_similar_incidents({ incidentId, limit }) {
-    const incident = await resolveIncident(incidentId);
+  async search_similar_incidents({ limit }, incident) {
     return findSimilarForIncident(incident, {
       limit: Math.min(Math.max(parseInt(limit, 10) || constants.intelligence.similarDefaultLimit, 1), 10),
       ownerUserId: incident.endpoint.userId,
     });
   },
 
-  async get_historical_resolution({ incidentId }) {
-    const incident = await resolveIncident(incidentId);
+  async get_historical_resolution(_args, incident) {
     const similar = await findSimilarForIncident(incident, {
       limit: 5,
       ownerUserId: incident.endpoint.userId,
@@ -277,7 +278,12 @@ const resolvers = {
       return { resolution: null };
     }
     const prior = await prisma.investigation.findFirst({
-      where: { incidentId: { in: ids }, status: 'COMPLETED', suggestedFix: { not: null } },
+      where: {
+        incidentId: { in: ids },
+        incident: { endpoint: { userId: incident.endpoint.userId } },
+        status: 'COMPLETED',
+        suggestedFix: { not: null },
+      },
       orderBy: { completedAt: 'desc' },
       select: {
         id: true,
@@ -294,10 +300,14 @@ const resolvers = {
     return { resolution: prior || null };
   },
 
-  async list_recent_investigations({ count }) {
+  async list_recent_investigations({ count }, incident) {
     const limit = Math.min(Math.max(parseInt(count, 10) || 5, 1), 20);
-    return prisma.investigation.findMany({
-      where: { status: 'COMPLETED' },
+    const items = await prisma.investigation.findMany({
+      where: {
+        status: 'COMPLETED',
+        incidentId: { not: incident.id },
+        incident: { endpoint: { userId: incident.endpoint.userId } },
+      },
       orderBy: { completedAt: 'desc' },
       take: limit,
       select: {
@@ -311,18 +321,27 @@ const resolvers = {
         incident: { select: { endpoint: { select: { id: true, name: true } } } },
       },
     });
+    return { items };
   },
 };
 
-async function runTool({ tool, arguments: args = {} }) {
+async function runTool({ tool, arguments: args = {} }, scope) {
   if (typeof tool !== 'string' || tool.length === 0) {
     throw new HttpError('Tool name is required', { statusCode: 400, code: 'INVALID_TOOL' });
   }
-  const fn = resolvers[tool];
-  if (!fn) {
+  if (!Object.hasOwn(resolvers, tool)) {
     throw new HttpError(`Unknown tool: ${tool}`, { statusCode: 400, code: 'UNKNOWN_TOOL' });
   }
-  return fn(args);
+  if (!scope?.incidentId || !scope?.ownerUserId) {
+    throw new HttpError('Investigation context required', { statusCode: 403, code: 'AI_CONTEXT_SCOPE_REQUIRED' });
+  }
+  // Legacy tool callers may specify the current incident ID. Never let model
+  // arguments (including owner IDs) select or broaden the trusted job scope.
+  if (args.incidentId !== undefined && args.incidentId !== '' && args.incidentId !== scope.incidentId) {
+    throw new HttpError('Incident not found', { statusCode: 404, code: 'NOT_FOUND' });
+  }
+  const incident = await resolveIncident(scope);
+  return resolvers[tool](args, incident);
 }
 
-module.exports = { runTool, resolvers };
+module.exports = { runTool };

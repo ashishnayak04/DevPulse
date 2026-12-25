@@ -19,33 +19,26 @@ let investigationWorker = null;
 let socketIo = null;
 
 async function findOrCreateInvestigation({ incidentId, endpointId, userId }) {
-  if (incidentId) {
-    const existing = await prisma.investigation.findUnique({ where: { incidentId } });
-    if (existing) return existing;
-
-    const incident = await prisma.incident.findUnique({
-      where: { id: incidentId },
-      select: { id: true },
-    });
-    if (!incident) return null;
-
-    return prisma.investigation.create({ data: { incidentId } });
-  }
-
-  if (!endpointId) return null;
-
-  const openIncident = await prisma.incident.findFirst({
-    where: { endpointId, resolvedAt: null },
+  // Queue fields are written by the trusted backend, but re-check their
+  // consistency with current database ownership before reading or updating data.
+  if (!userId || (!incidentId && !endpointId)) return null;
+  const incident = await prisma.incident.findFirst({
+    where: {
+      ...(incidentId ? { id: incidentId } : { resolvedAt: null }),
+      ...(endpointId ? { endpointId } : {}),
+      endpoint: { userId },
+    },
     orderBy: { startedAt: 'desc' },
-    select: { id: true },
+    select: { id: true, endpointId: true, endpoint: { select: { userId: true } } },
   });
-  if (!openIncident) return null;
+  if (!incident) return null;
 
-  return prisma.investigation.upsert({
-    where: { incidentId: openIncident.id },
+  const investigation = await prisma.investigation.upsert({
+    where: { incidentId: incident.id },
     update: {},
-    create: { incidentId: openIncident.id },
+    create: { incidentId: incident.id },
   });
+  return { investigation, incident };
 }
 
 async function setStatus(investigation, data) {
@@ -130,12 +123,13 @@ async function persistInvestigationResult(investigation, result) {
 async function handleInvestigationJob(job) {
   const { incidentId, endpointId, userId } = job.data || {};
 
-  const investigation = await findOrCreateInvestigation({ incidentId, endpointId, userId });
-  if (!investigation) {
+  const scoped = await findOrCreateInvestigation({ incidentId, endpointId, userId });
+  if (!scoped) {
     logger.warn(SCOPE, `No incident or investigation found for job ${job.id}, skipping`);
     return;
   }
 
+  const { investigation, incident } = scoped;
   await setStatus(investigation, { status: 'RUNNING', startedAt: new Date(), error: null });
   logger.info(SCOPE, `Investigation ${investigation.id} started (incident ${investigation.incidentId})`);
   emitSocket(userId, 'investigation:started', {
@@ -158,7 +152,11 @@ async function handleInvestigationJob(job) {
   }
 
   try {
-    const raw = await runInvestigation({ incidentId, endpointId });
+    const raw = await runInvestigation({
+      incidentId: incident.id,
+      endpointId: incident.endpointId,
+      ownerUserId: incident.endpoint.userId,
+    });
     const result = aiResultSchema.parse(raw);
     await persistInvestigationResult(investigation, result);
     logger.info(SCOPE, `Investigation ${investigation.id} completed in ${result.toolCalls.length} tool calls`);

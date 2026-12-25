@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const config = require('../../config/env');
+const { verifyAiContextToken } = require('../../lib/ai-context-token');
 const { validate } = require('../../middleware/validate');
 const internalController = require('./internal.controller');
 const { aiContextSchema } = require('./internal.validators');
@@ -26,7 +27,12 @@ function guardAiContext(req, res, next) {
       error: { code: 'AI_CONTEXT_UNAUTHORIZED', message: 'Invalid service token' },
     });
   }
-  return next();
+  try {
+    req.aiContextScope = verifyAiContextToken(req.get('x-devpulse-context'));
+    return next();
+  } catch (err) {
+    return next(err);
+  }
 }
 
 router.post('/ai-context', guardAiContext, validate(aiContextSchema), internalController.aiContext);

@@ -5,13 +5,15 @@ const http = require('http');
 const { createApp } = require('../../src/app');
 const prisma = require('../../src/lib/prisma');
 const constants = require('../../src/constants');
+const { issueAiContextToken } = require('../../src/lib/ai-context-token');
+
 
 constants.rateLimit.authMaxRequestsPerMinute = 10000;
 constants.rateLimit.globalMaxRequestsPerMinute = 10000;
 
 const PORT = 4597;
 let server;
-let token, userId, endpointId, incidentId;
+let token, userId, endpointId, incidentId, otherUserId, otherIncidentId, otherRepoId, ownRepoId, otherDeploymentId, ownDeploymentId, priorIncidentId;
 
 function request(method, path, body, authToken) {
   return new Promise((resolve, reject) => {
@@ -135,19 +137,39 @@ beforeAll(async () => {
   const priorInc = await prisma.incident.create({
     data: { endpointId, startedAt: minsAgo(1440), resolvedAt: minsAgo(1430), durationMs: 600000 },
   });
+  priorIncidentId = priorInc.id;
   await prisma.investigation.create({
     data: {
       incidentId: priorInc.id,
       status: 'COMPLETED',
       summary: 'Cache headers misconfiguration caused 500 errors',
       rootCause: 'Cache headers misconfiguration',
+      suggestedFix: 'owner A fix',
       completedAt: new Date(),
     },
   });
+  // Deliberately similar, but owned by a second account.
+  const other = await prisma.user.create({
+    data: { email: `other-scope-${stamp}@test.dev`, username: `otherscope${stamp}` },
+  });
+  otherUserId = other.id;
+  const otherEndpoint = await prisma.endpoint.create({
+    data: { userId: other.id, name: 'regression-test', url: 'https://example.invalid' },
+  });
+  const otherIncident = await prisma.incident.create({
+    data: { endpointId: otherEndpoint.id, startedAt: minsAgo(60), resolvedAt: minsAgo(59) },
+  });
+  otherIncidentId = otherIncident.id;
+  await prisma.investigation.create({
+    data: { incidentId: otherIncident.id, status: 'COMPLETED', summary: 'owner B private cache summary',
+      rootCause: 'owner B private root cause', suggestedFix: 'owner B private fix', completedAt: new Date() },
+  });
+
 }, 30000);
 
 afterAll(async () => {
   if (server) server.close();
+  if (otherUserId) await prisma.user.delete({ where: { id: otherUserId } });
   await prisma.$disconnect();
 });
 
@@ -315,6 +337,36 @@ describe('2.0 regression — git repos', () => {
 
 describe('2.0 regression — internal AI-context endpoint', () => {
   const AI_TOKEN = process.env.AI_SERVICE_TOKEN;
+  beforeAll(async () => {
+    const stamp = Date.now();
+    const sha = 'b'.repeat(40);
+    for (const [owner, suffix] of [[userId, 'a'], [otherUserId, 'b']]) {
+      const repo = await prisma.gitRepository.create({
+        data: { userId: owner, fullName: `scope-${stamp}/${suffix}`, owner: `scope-${stamp}`, name: suffix, url: 'https://example.invalid' },
+      });
+      const commit = await prisma.gitCommit.create({
+        data: { repositoryId: repo.id, sha, message: `owner ${suffix} commit`, author: 'fixture',
+          fileChanges: { create: { filename: 'src/index.js', status: 'modified', patch: `owner ${suffix} diff` } } },
+      });
+      const deploy = await prisma.deployment.create({
+        data: { userId: owner, repositoryId: repo.id, commitSha: sha, deployedAt: new Date(Date.now() - 60000),
+          commits: { create: { commitId: commit.id } } },
+      });
+      if (suffix === 'a') {
+        ownRepoId = repo.id;
+        ownDeploymentId = deploy.id;
+      } else {
+        otherRepoId = repo.id;
+        otherDeploymentId = deploy.id;
+      }
+    }
+  });
+  const scopeHeaders = (id = incidentId, owner = userId) => ({
+    'X-DevPulse-Token': AI_TOKEN,
+    'X-DevPulse-Context': issueAiContextToken({ incidentId: id, ownerUserId: owner }),
+  });
+  const call = (tool, args = {}, headers = scopeHeaders()) =>
+    rawPost('/api/internal/ai-context', { tool, arguments: args }, headers);
 
   it('rejects missing token', async () => {
     const res = await rawPost('/api/internal/ai-context', null, {});
@@ -328,27 +380,92 @@ describe('2.0 regression — internal AI-context endpoint', () => {
     expect(res.status).toBe(401);
   });
 
-  it('rejects unknown tool', async () => {
-    const res = await rawPost('/api/internal/ai-context', { tool: 'nonexistent_tool', arguments: {} }, {
+  it('requires the trusted signed investigation context even with service authentication', async () => {
+    const res = await call('list_recent_investigations', { incidentId, ownerUserId: userId }, {
       'X-DevPulse-Token': AI_TOKEN,
     });
-    expect(res.status).toBe(400);
-    expect(res.json.error.code).toBe('UNKNOWN_TOOL');
+    expect(res.status).toBe(403);
+    expect(res.json.error.code).toBe('AI_CONTEXT_SCOPE_REQUIRED');
   });
 
-  it('dispatches get_incident tool', async () => {
-    const res = await rawPost('/api/internal/ai-context', { tool: 'get_incident', arguments: { incidentId } }, {
-      'X-DevPulse-Token': AI_TOKEN,
-    });
-    expect(res.status).toBe(200);
-    expect(res.json.data.incident.id).toBe(incidentId);
+  it('rejects a tampered context token', async () => {
+    const headers = scopeHeaders();
+    headers['X-DevPulse-Context'] += 'x';
+    const res = await call('get_incident', {}, headers);
+    expect(res.status).toBe(403);
   });
 
-  it('returns 404 for unknown incident in tool', async () => {
-    const res = await rawPost('/api/internal/ai-context', { tool: 'get_incident', arguments: { incidentId: '00000000-0000-0000-0000-000000000001' } }, {
-      'X-DevPulse-Token': AI_TOKEN,
-    });
-    expect(res.status).toBe(404);
+  it('rejects unknown or inherited tool names', async () => {
+    for (const tool of ['nonexistent_tool', 'constructor', 'toString', '__proto__']) {
+      const res = await call(tool);
+      expect(res.status).toBe(400);
+      expect(res.json.error.code).toBe('UNKNOWN_TOOL');
+    }
+  });
+
+  it('dispatches get_incident using the trusted scope with or without a matching incident argument', async () => {
+    for (const args of [{}, { incidentId }, { incidentId: '', ownerUserId: otherUserId }]) {
+      const res = await call('get_incident', args);
+      expect(res.status).toBe(200);
+      expect(res.json.data.incident.id).toBe(incidentId);
+    }
+  });
+
+  it('does not trust a model-selected foreign or unknown incident for any tool', async () => {
+    for (const tool of ['get_incident','get_ping_logs','get_alerts','get_timeline','get_deployment',
+      'get_git_commit','get_git_diff','get_changed_files','inspect_source_file',
+      'search_similar_incidents','get_historical_resolution','list_recent_investigations']) {
+      const res = await call(tool, { incidentId: otherIncidentId, ownerUserId: otherUserId });
+      expect(res.status).toBe(404);
+      expect(res.json.data).toBeUndefined();
+    }
+    expect((await call('get_incident', { incidentId: '00000000-0000-0000-0000-000000000001' })).status).toBe(404);
+  });
+
+  it('revalidates signed incident ownership and rejects missing incidents', async () => {
+    expect((await call('get_incident', {}, scopeHeaders(otherIncidentId, userId))).status).toBe(404);
+    expect((await call('get_incident', {}, scopeHeaders('00000000-0000-0000-0000-000000000001'))).status).toBe(404);
+    const legitimateOther = await call('get_incident', {}, scopeHeaders(otherIncidentId, otherUserId));
+    expect(legitimateOther.status).toBe(200);
+    expect(legitimateOther.json.data.incident.id).toBe(otherIncidentId);
+  });
+
+  it('isolates recent investigations, similar incident search, and historical fixes', async () => {
+    // Extra model-controlled owner argument must not affect trusted scope.
+    const recent = await call('list_recent_investigations', { ownerUserId: otherUserId, count: 20 });
+    expect(recent.status).toBe(200);
+    expect(recent.json.data.items.map(row => row.incidentId)).toContain(priorIncidentId);
+    expect(recent.json.data.items.map(row => row.incidentId)).not.toContain(otherIncidentId);
+    expect(JSON.stringify(recent.json)).not.toContain('owner B private');
+    const otherRecent = await call('list_recent_investigations', {}, scopeHeaders(otherIncidentId, otherUserId));
+    expect(otherRecent.status).toBe(200);
+    expect(otherRecent.json.data.items.map(row => row.incidentId)).not.toContain(priorIncidentId);
+    const similar = await call('search_similar_incidents', { limit: 10 });
+    expect(similar.status).toBe(200);
+    expect(similar.json.data.items.map(row => row.id)).toContain(priorIncidentId);
+    expect(similar.json.data.items.map(row => row.id)).not.toContain(otherIncidentId);
+    const resolution = await call('get_historical_resolution');
+    expect(resolution.status).toBe(200);
+    expect(resolution.json.data.resolution.suggestedFix).toBe('owner A fix');
+  });
+
+  it('isolates repository and deployment selectors from model arguments', async () => {
+    const sha = 'b'.repeat(40);
+    for (const tool of ['get_git_commit', 'get_git_diff', 'get_changed_files', 'inspect_source_file']) {
+      expect((await call(tool, { repositoryId: otherRepoId, sha, path: 'src/index.js' })).status).toBe(404);
+    }
+    expect((await call('get_changed_files', {})).status).toBe(404);
+    expect((await call('get_deployment', {})).status).toBe(404);
+    const ownDiff = await call('get_git_diff', { repositoryId: ownRepoId, sha });
+    expect(ownDiff.status).toBe(200);
+    expect(ownDiff.json.data.files[0].patch).toBe('owner a diff');
+    expect((await call('get_deployment', { deploymentId: otherDeploymentId })).status).toBe(404);
+    const ownDeployment = await call('get_deployment', { deploymentId: ownDeploymentId });
+    expect(ownDeployment.status).toBe(200);
+    expect(ownDeployment.json.data.id).toBe(ownDeploymentId);
+    const timeline = await call('get_timeline');
+    expect(timeline.status).toBe(200);
+    expect(JSON.stringify(timeline.json)).not.toContain(otherDeploymentId);
   });
 });
 

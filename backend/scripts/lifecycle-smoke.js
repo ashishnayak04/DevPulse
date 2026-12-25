@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const net = require('node:net');
 const http = require('node:http');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1']);
@@ -29,12 +29,14 @@ Object.assign(process.env, {
 });
 const axios = require('axios');
 const { createApp } = require('../src/app');
+const { issueAiContextToken } = require('../src/lib/ai-context-token');
 const prisma = require('../src/lib/prisma');
 const { initPingWorker } = require('../src/workers/ping.worker');
 const { initAlertWorker } = require('../src/workers/alert.worker');
 const { initInvestigationWorker } = require('../src/workers/investigation.worker');
 const { initVerificationWorker } = require('../src/workers/verify.worker');
 const { pingQueue } = require('../src/queues/ping.queue');
+const { investigationQueue } = require('../src/queues/investigation.queue');
 const { QueueEvents } = require('bullmq');
 const redis = require('../src/lib/redis');
 const constants = require('../src/constants');
@@ -80,13 +82,14 @@ async function api(method, route, body, token, expected=200) {
   return result.data;
 }
 async function main() {
+  const aiDir=path.join(__dirname,'..','..','ai-service');
+  execFileSync(path.join(aiDir,'.venv','bin','python'),['-m','unittest','discover','-s','tests'],{cwd:aiDir,stdio:'inherit'});
   const smtp=smtpSink(); await listen(smtp,14625);
   const server=http.createServer(createApp()); await listen(server,4601);
-  const aiDir=path.join(__dirname,'..','..','ai-service');
   const ai=spawn(path.join(aiDir,'.venv','bin','python'),['-m','uvicorn','app.main:app','--host','127.0.0.1','--port','8003'],{
-    cwd:aiDir,env:{...process.env,AI_SERVICE_PORT:'8003',NODE_API_URL:base,AI_API_KEY:'',AI_BASE_URL:''},stdio:'ignore'
+    cwd:aiDir,env:{...process.env,AI_SERVICE_PORT:'8003',NODE_API_URL:base,AI_API_KEY:'',AI_BASE_URL:''},stdio:'inherit'
   });
-  const workers=[]; let events; let userId;
+  const workers=[]; let events, investigationEvents; let userId, otherUserId;
   const originalRequest = axios.request;
   const fixtureUrl='http://1.1.1.1/devpulse-synthetic-fixture';
   let fixtureStatus=200;
@@ -109,10 +112,27 @@ async function main() {
     }
     // Create the monitor record directly so no periodic job races its scheduled test checks.
     const endpoint=await prisma.endpoint.create({data:{userId,name:'Synthetic lifecycle',url:fixtureUrl,intervalMs:60000}});
+    const other=await prisma.user.create({data:{email:name+'-other@example.invalid',username:name+'other'}});
+    otherUserId=other.id;
+    const otherEndpoint=await prisma.endpoint.create({data:{userId:otherUserId,name:'Synthetic lifecycle',url:'https://example.invalid'}});
+    const otherIncident=await prisma.incident.create({data:{endpointId:otherEndpoint.id,startedAt:new Date(Date.now()-120000),resolvedAt:new Date()}});
+    await prisma.investigation.create({data:{incidentId:otherIncident.id,status:'COMPLETED',
+      summary:'FOREIGN_PRIVATE_FIXTURE',rootCause:'FOREIGN_PRIVATE_CAUSE',suggestedFix:'FOREIGN_PRIVATE_FIX',completedAt:new Date()}});
+    const ownPrior=await prisma.incident.create({data:{endpointId:endpoint.id,startedAt:new Date(Date.now()-120000),resolvedAt:new Date()}});
+    await prisma.investigation.create({data:{incidentId:ownPrior.id,status:'COMPLETED',
+      summary:'OWN_PRIVATE_FIXTURE',rootCause:'OWN_PRIVATE_CAUSE',completedAt:new Date()}});
     const broken=await api('POST','/api/deployments',{repositoryId:repo.id,commitSha:brokenSha,environment:'production',status:'completed',description:'Synthetic broken deploy'},token,201);
     await new Promise(r=>setTimeout(r,30));
     workers.push(initPingWorker(),initAlertWorker(),initInvestigationWorker(),initVerificationWorker());
     events=new QueueEvents('pingQueue',{connection:redis}); await events.waitUntilReady();
+    investigationEvents=new QueueEvents('investigationQueue',{connection:redis}); await investigationEvents.waitUntilReady();
+    const mismatch=await investigationQueue.add('investigate',{incidentId:otherIncident.id,endpointId:otherEndpoint.id,userId});
+    await mismatch.waitUntilFinished(investigationEvents,10000);
+    const unchanged=await prisma.investigation.findUnique({where:{incidentId:otherIncident.id}});
+    assert.equal(unchanged.summary,'FOREIGN_PRIVATE_FIXTURE');
+    assert.equal(unchanged.status,'COMPLETED');
+    assert.equal(unchanged.startedAt,null);
+    console.log('PASS owner-mismatched worker job rejected without modifying another account report');
     async function ping(status) {
       fixtureStatus=status;
       const job=await pingQueue.add('ping',{endpointId:endpoint.id,userId,url:fixtureUrl});
@@ -137,6 +157,23 @@ async function main() {
     const detail=await api('GET','/api/investigations/'+report.id,undefined,token);
     assert.ok(detail.investigation.suggestedFix);
     console.log('PASS mock investigation report persisted cause, evidence, confidence, suggested fix and broken deployment linked to Git commit');
+    assert.ok(report.toolCalls.find(t=>t.toolName==='search_similar_incidents').result.items.some(i=>i.id===ownPrior.id));
+    assert.ok(!JSON.stringify(report).includes('FOREIGN_PRIVATE_'),'foreign tenant content must never enter the worker report or tool audit');
+    const signed=issueAiContextToken({incidentId:incident.id,ownerUserId:userId});
+    async function context(tool,args={},signature=signed,expected=200) {
+      const response=await fetch(base+'/api/internal/ai-context',{method:'POST',headers:{
+        'Content-Type':'application/json','X-DevPulse-Token':process.env.AI_SERVICE_TOKEN,'X-DevPulse-Context':signature
+      },body:JSON.stringify({tool,arguments:args})});
+      const payload=await response.json(); assert.equal(response.status,expected,JSON.stringify(payload)); return payload.data;
+    }
+    const recent=await context('list_recent_investigations',{ownerUserId:otherUserId,count:20});
+    assert.ok(recent.items.some(row=>row.incidentId===ownPrior.id));
+    assert.ok(!JSON.stringify(recent).includes('FOREIGN_PRIVATE_'));
+    await context('get_incident',{incidentId:otherIncident.id},signed,404);
+    await context('list_recent_investigations',{},signed+'x',403);
+    const otherScope=issueAiContextToken({incidentId:otherIncident.id,ownerUserId:otherUserId});
+    assert.equal((await context('get_incident',{},otherScope)).incident.id,otherIncident.id);
+    console.log('PASS two-account signed AI context isolation through production-mode HTTP and worker report');
     const fixed=await api('POST','/api/deployments',{repositoryId:repo.id,commitSha:fixedSha,environment:'production',status:'pending',description:'Synthetic fix'},token,201);
     await new Promise(r=>setTimeout(r,30));
     for(let i=0;i<3;i++) await ping(200);
@@ -158,6 +195,8 @@ async function main() {
     axios.request=originalRequest;
     await Promise.allSettled(workers.map(w=>w.close()));
     if(events)await events.close();
+    if(investigationEvents)await investigationEvents.close();
+    if(otherUserId)await prisma.user.delete({where:{id:otherUserId}}).catch(()=>{});
     if(userId)await prisma.user.delete({where:{id:userId}}).catch(()=>{});
     await prisma.$disconnect();
     ai.kill();server.close();smtp.close();

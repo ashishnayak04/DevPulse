@@ -156,7 +156,7 @@ async function getSimilarIncidentsForInvestigation(investigationId, user) {
 async function assertOwnedIncident(incidentId, user) {
   const incident = await prisma.incident.findFirst({
     where: { id: incidentId, ...(user.role === 'ADMIN' ? {} : { endpoint: { userId: user.id } }) },
-    select: { id: true, endpointId: true },
+    select: { id: true, endpointId: true, endpoint: { select: { userId: true } } },
   });
   if (!incident) {
     throw new HttpError('Incident not found', { statusCode: 404, code: 'NOT_FOUND' });
@@ -182,7 +182,7 @@ async function triggerInvestigation(user, { incidentId }) {
   await enqueueInvestigation({
     incidentId,
     endpointId: incident.endpointId,
-    userId: user.id,
+    userId: incident.endpoint.userId,
   });
 
   return prisma.investigation.findUnique({
@@ -211,8 +211,11 @@ async function rerunInvestigation(investigationId, user) {
 
   const incident = await prisma.incident.findUnique({
     where: { id: investigation.incidentId },
-    select: { endpointId: true },
+    select: { endpointId: true, endpoint: { select: { userId: true } } },
   });
+  if (!incident) {
+    throw new HttpError('Incident not found', { statusCode: 404, code: 'NOT_FOUND' });
+  }
 
   await prisma.investigation.update({
     where: { id: investigationId },
@@ -221,8 +224,8 @@ async function rerunInvestigation(investigationId, user) {
 
   await enqueueInvestigation({
     incidentId: investigation.incidentId,
-    endpointId: incident?.endpointId,
-    userId: user.id,
+    endpointId: incident.endpointId,
+    userId: incident.endpoint.userId,
   });
 
   logger.info('Investigations', `Investigation ${investigationId} re-queued`);

@@ -306,7 +306,7 @@ sudo certbot --nginx -d your-domain.com
 - [ ] Replace SMTP credentials with production email/app password
 - [ ] Set `NODE_ENV=production`
 - [ ] Set `FRONTEND_URL` to the actual production URL
-- [ ] Set a single shared `AI_SERVICE_TOKEN` on **both** the backend and the ai-service
+- [ ] Set a strong, randomly generated shared `AI_SERVICE_TOKEN` on **both** the backend and the ai-service
 - [ ] Set `AI_SERVICE_URL` (backend) and `NODE_API_URL` (ai-service) to the right production URLs
 - [ ] Configure `GITHUB_TOKEN` (or GitHub App auth) if you want repo intelligence
 - [ ] Enable HTTPS (Render/Fly/Railway do this automatically; Nginx+Certbot for VPS)
@@ -323,4 +323,6 @@ sudo certbot --nginx -d your-domain.com
 - Public monitors and webhook deliveries use public HTTP(S) destinations only and do not follow redirects. Monitor the final URL when checking response content. Keep network-level restrictions on worker egress as a separate deployment control.
 - In staging, verify fresh migrations, login, monitor creation, scheduled check history, notifications and public status. Confirm worker restart and recovery. Test OAuth, GitHub, and AI only if you plan to enable them. Use your own approved endpoint and email address for live checks.
 
+- Deploy the Node backend/worker and Python AI service from the same revision together (pause/drain investigations during the change). The internal tool API requires the shared secret **and** a short-lived signed investigation capability created from the actual incident owner; the AI model never receives that capability. Check two separate disposable accounts in staging and verify that an investigation sees only its own account's historical reports, Git records and deployments.
+- The current GitHub integration authenticates all repo connections through one application-wide `GITHUB_TOKEN`. For shared/multi-user staging, leave GitHub disabled or use a credential that can read public repositories only; do **not** grant it access to private repositories. Per-account GitHub credentials/installation authorization and revocation must be implemented and tested before enabling private repository integration for multiple users. Review any old investigation reports from pre-scope builds before exposing them (a fix to future lookups cannot clean existing reports).
 - For a release sign-off, point one staging monitor at an owned synthetic endpoint. Make it transition UP → DOWN → UP and confirm one alert and one recovery reach a test inbox or webhook. Restart the worker and confirm scheduled checks resume without duplicate notifications.

@@ -19,16 +19,21 @@ describe('internal tool resolver', () => {
       await expect(runTool({ tool: 123, arguments: {} })).rejects.toThrow('Tool name is required');
     });
 
-    it('accepts all known tool names', () => {
+    it('requires scope for all known tool names', async () => {
       const tools = [
         'get_incident', 'get_ping_logs', 'get_alerts', 'get_timeline',
         'get_deployment', 'get_git_commit', 'get_git_diff', 'get_changed_files',
         'inspect_source_file', 'search_similar_incidents', 'get_historical_resolution',
         'list_recent_investigations',
       ];
-      // Verify all known tools are registered (not unknown)
       for (const tool of tools) {
-        expect(() => runTool({ tool, arguments: {} })).not.toThrow('Unknown tool');
+        await expect(runTool({ tool, arguments: {} })).rejects.toMatchObject({ code: 'AI_CONTEXT_SCOPE_REQUIRED' });
+      }
+    });
+
+    it('does not dispatch inherited object properties', async () => {
+      for (const tool of ['constructor', 'toString', '__proto__']) {
+        await expect(runTool({ tool })).rejects.toMatchObject({ code: 'UNKNOWN_TOOL' });
       }
     });
   });

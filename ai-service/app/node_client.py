@@ -23,6 +23,9 @@ def get_client() -> httpx.AsyncClient:
         _client = httpx.AsyncClient(
             base_url=config.NODE_API_URL,
             timeout=httpx.Timeout(20.0),
+            # This is a credentialed private service-to-service channel.
+            # Never let environment proxy variables route its token elsewhere.
+            trust_env=False,
         )
     return _client
 
@@ -34,9 +37,9 @@ async def close_client() -> None:
         _client = None
 
 
-async def call_tool(tool: str, arguments: dict | None = None) -> dict:
+async def call_tool(tool: str, arguments: dict | None = None, *, context_token: str) -> dict:
     """Call a single internal context tool on the Node API."""
-    headers = {"X-DevPulse-Token": config.AI_SERVICE_TOKEN}
+    headers = {"X-DevPulse-Token": config.AI_SERVICE_TOKEN, "X-DevPulse-Context": context_token}
     payload = {"tool": tool, "arguments": arguments or {}}
     try:
         resp = await get_client().post("/api/internal/ai-context", json=payload, headers=headers)
